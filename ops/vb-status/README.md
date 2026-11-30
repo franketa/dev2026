@@ -14,11 +14,13 @@ Se lee en:
 | Archivo | Qué es |
 |---|---|
 | `/usr/local/lib/vb-status/` | `collect.py`, `vb-status-push`, `install.sh` |
-| `/etc/vb-status.conf` | `SERVER_ID`, `SERVER_LABEL`, `SERVER_ROLE`, `REPORT_URL`, `WATCH_UNITS`, `CADDYFILE` (opcional) |
+| `/etc/vb-status.conf` | `SERVER_ID`, `SERVER_LABEL`, `SERVER_ROLE`, `REPORT_URL`, `WATCH_UNITS`, `CADDYFILE` (opcional). Valores **entre comillas**: el shell lo lee con `.` y un espacio sin comillas lo rompe |
 | `/root/.vb-status-auth` (600) | `authorization: Bearer <SERVERS_REPORT_TOKEN>` |
 | `/etc/cron.d/vb-status` | cron cada minuto; errores a syslog (`journalctl -t vb-status`) |
 
 ## Tokens (env de la app VentureByte en Coolify)
+
+Los originales están en vb1, `/root/vb-status-secrets/{report,read}` (600). La API de Coolify no devuelve los valores.
 
 - `SERVERS_REPORT_TOKEN` — con el que reportan los servers.
 - `SERVERS_READ_TOKEN` — con el que lee Orgabot (`SERVERS_STATUS_TOKEN` en `/opt/orgabot/.env` de vb2).
