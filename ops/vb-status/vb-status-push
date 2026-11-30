@@ -1,0 +1,10 @@
+#!/bin/sh
+# Manda la foto de este server al panel de VentureByte. Lo corre cron cada minuto (/etc/cron.d/vb-status).
+# Config en /etc/vb-status.conf (REPORT_URL, SERVER_ID, ...). El header con el token vive en
+# /root/.vb-status-auth (600) y se pasa como archivo para que no aparezca en `ps`.
+set -eu
+. /etc/vb-status.conf
+python3 /usr/local/lib/vb-status/collect.py \
+  | curl -fsS -m 25 -X POST "$REPORT_URL" \
+      -H @/root/.vb-status-auth -H 'content-type: application/json' \
+      --data-binary @- -o /dev/null

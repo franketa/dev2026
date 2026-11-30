@@ -516,6 +516,75 @@ app.delete('/api/tracker/tasks/:id/comments/:cid', trackerAuth, (req, res) => {
   res.json({ task });
 });
 
+/* ============================================================
+   Servidores (pestaña "Servidores" del panel + /servidores de Orgabot)
+   Cada VPS corre ops/vb-status (cron, cada minuto) y manda su foto a
+   POST /api/servers/report con SERVERS_REPORT_TOKEN. Se lee con:
+   - GET /api/tracker/servers  (panel, solo admin)
+   - GET /api/servers          (Orgabot, con SERVERS_READ_TOKEN)
+   ============================================================ */
+const SERVERS_FILE = path.join(DATA_DIR, 'servers.json');
+const SERVERS_REPORT_TOKEN = process.env.SERVERS_REPORT_TOKEN || '';
+const SERVERS_READ_TOKEN = process.env.SERVERS_READ_TOKEN || '';
+const SERVER_STALE_SEC = 180;
+const HISTORY_POINTS = 24 * 60; // 24 h a un punto por minuto
+
+let serversData = { servers: {}, history: {} };
+try {
+  const raw = JSON.parse(fs.readFileSync(SERVERS_FILE, 'utf8'));
+  if (raw && typeof raw.servers === 'object') serversData = { servers: raw.servers, history: raw.history || {} };
+} catch { /* todavía no reportó nadie */ }
+
+let serversSaveTimer = null;
+function saveServers() {
+  // Llegan dos reportes por minuto: se agrupan las escrituras.
+  clearTimeout(serversSaveTimer);
+  serversSaveTimer = setTimeout(() => {
+    const tmp = SERVERS_FILE + '.tmp';
+    fs.writeFileSync(tmp, JSON.stringify(serversData));
+    fs.renameSync(tmp, SERVERS_FILE);
+  }, 2000);
+}
+
+const bearer = (req) => (req.get('authorization') || '').replace(/^Bearer\s+/i, '');
+const pct = (part) => (part && part.total ? Math.round((1000 * part.used) / part.total) / 10 : null);
+
+app.post('/api/servers/report', express.json({ limit: '1mb' }), (req, res) => {
+  if (!SERVERS_REPORT_TOKEN) return res.status(503).json({ error: 'SERVERS_REPORT_TOKEN no configurado' });
+  if (!safeEqual(bearer(req), SERVERS_REPORT_TOKEN)) return res.status(401).json({ error: 'Token inválido' });
+  const snap = req.body || {};
+  const id = String(snap.id || '');
+  if (!/^[a-z0-9-]{1,32}$/.test(id)) return res.status(400).json({ error: 'id de server inválido' });
+  if (!Array.isArray(snap.containers)) snap.containers = [];
+  snap.containers = snap.containers.slice(0, 300);
+  snap.receivedAt = new Date().toISOString();
+  serversData.servers[id] = snap;
+  const hist = (serversData.history[id] ||= []);
+  hist.push({ t: snap.receivedAt, cpu: snap.cpu ?? null, mem: pct(snap.mem), disk: pct(snap.disk), load: snap.load?.[0] ?? null });
+  if (hist.length > HISTORY_POINTS) hist.splice(0, hist.length - HISTORY_POINTS);
+  saveServers();
+  res.json({ ok: true });
+});
+
+function serversPayload(withHistory) {
+  const now = Date.now();
+  const servers = Object.values(serversData.servers)
+    .map((s) => {
+      const ageSec = Math.round((now - new Date(s.receivedAt).getTime()) / 1000);
+      return { ...s, ageSec, stale: ageSec > SERVER_STALE_SEC, ...(withHistory ? { history: serversData.history[s.id] || [] } : {}) };
+    })
+    .sort((a, b) => a.id.localeCompare(b.id));
+  return { now: new Date(now).toISOString(), staleAfterSec: SERVER_STALE_SEC, servers };
+}
+
+app.get('/api/tracker/servers', trackerAuth, adminOnly, (req, res) => res.json(serversPayload(true)));
+
+app.get('/api/servers', (req, res) => {
+  if (!SERVERS_READ_TOKEN) return res.status(503).json({ error: 'SERVERS_READ_TOKEN no configurado' });
+  if (!safeEqual(bearer(req), SERVERS_READ_TOKEN)) return res.status(401).json({ error: 'Token inválido' });
+  res.json(serversPayload(req.query.history === '1'));
+});
+
 // ---- Healthcheck (Coolify lo suele usar) ----
 app.get('/healthz', (req, res) => res.json({ ok: true }));
 
@@ -525,6 +594,19 @@ app.use('/uploads', express.static(UPLOAD_DIR, {
   immutable: true,
   index: false,
 }));
+// Solo se publican las páginas .html de la raíz y assets/. Antes se servía la carpeta entera, así que
+// data/tracker.json (tareas y horas), data/servers.json, server.js y el Dockerfile quedaban públicos.
+const PUBLIC_PAGES = new Set(fs.readdirSync(__dirname).filter((f) => f.endsWith('.html')));
+app.use((req, res, next) => {
+  if (req.method !== 'GET' && req.method !== 'HEAD') return next();
+  let p;
+  try { p = decodeURIComponent(req.path); } catch { return res.status(400).send('Ruta inválida'); }
+  if (p.includes('..')) return res.status(404).send('No encontrado');
+  if (p === '/' || p.startsWith('/assets/')) return next();
+  const page = p.slice(1);
+  if (PUBLIC_PAGES.has(page) || PUBLIC_PAGES.has(page + '.html')) return next();
+  return res.status(404).send('No encontrado');
+});
 app.use(express.static(__dirname, {
   index: 'index.html',
   extensions: ['html'],
