@@ -14,7 +14,7 @@ Se lee en:
 | Archivo | Qué es |
 |---|---|
 | `/usr/local/lib/vb-status/` | `collect.py`, `vb-status-push`, `install.sh` |
-| `/etc/vb-status.conf` | `SERVER_ID`, `SERVER_LABEL`, `SERVER_ROLE`, `REPORT_URL`, `WATCH_UNITS`, `CADDYFILE` (opcional). Valores **entre comillas**: el shell lo lee con `.` y un espacio sin comillas lo rompe |
+| `/etc/vb-status.conf` | `SERVER_ID`, `SERVER_LABEL`, `SERVER_ROLE`, `REPORT_URL`, `WATCH_UNITS`, `CADDYFILE` (opcional). `PARKED` (opcional): globs de contenedores dados de baja a propósito, para que parados no figuren como caídos. Valores **entre comillas**: el shell lo lee con `.` y un espacio sin comillas lo rompe |
 | `/root/.vb-status-auth` (600) | `authorization: Bearer <SERVERS_REPORT_TOKEN>` |
 | `/etc/cron.d/vb-status` | cron cada minuto; errores a syslog (`journalctl -t vb-status`) |
 

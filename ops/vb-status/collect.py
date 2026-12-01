@@ -7,6 +7,7 @@ compose, su dominio, CPU y RAM), servicios systemd y los procesos del host que m
 No toca nada: solo lee /proc, `docker` y `systemctl`. De los procesos manda solo el nombre del ejecutable, nunca
 la línea de comandos (puede llevar claves).
 """
+import fnmatch
 import json
 import os
 import re
@@ -224,6 +225,13 @@ def top_processes(n=8):
 def main():
     c = conf()
     watch = [u for u in c.get("WATCH_UNITS", "docker ssh cron fail2ban").split() if u]
+    # Contenedores dados de baja a propósito (PARKED, globs separados por espacio): si están parados no van
+    # en "containers" (el panel y Orgabot los marcarían como caídos), sino aparte en "parked".
+    globs = c.get("PARKED", "").split()
+    all_c = containers(caddy_domains(c["CADDYFILE"]) if c.get("CADDYFILE") else {})
+    is_parked = lambda x: x["state"] != "running" and any(fnmatch.fnmatch(x["name"], g) for g in globs)
+    active = [x for x in all_c if not is_parked(x)]
+    parked = [{"name": x["name"], "app": x["app"], "component": x["component"]} for x in all_c if is_parked(x)]
     mem, swap = meminfo()
     with open("/proc/uptime") as f:
         uptime = int(float(f.read().split()[0]))
@@ -240,7 +248,8 @@ def main():
         "mem": mem,
         "swap": swap,
         "disk": disk("/"),
-        "containers": containers(caddy_domains(c["CADDYFILE"]) if c.get("CADDYFILE") else {}),
+        "containers": active,
+        "parked": parked,
         "services": services(watch),
         "processes": top_processes(),
     }
