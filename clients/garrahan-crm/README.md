@@ -42,10 +42,15 @@ src/app/documentos/  Boleto de compraventa (imprimible, fuera del layout)
 un gasto", no "hubo un movimiento de caja que pertenece a un auto". La ficha del vehículo
 tiene el botón «Agregar costo» y el margen se recalcula en el momento.
 
-**2. Comprar un auto no es un gasto del mes.** Es cambiar plata por mercadería. En Reportes,
-el ingreso del período es el **margen de lo vendido**, no el precio de venta, y la compra no
-figura como egreso. En Caja sí sale la plata, porque son dos preguntas distintas:
-*¿cuánta plata tengo?* y *¿estoy ganando?*.
+**2. Comprar un auto no es un gasto del mes.** Es cambiar plata por mercadería. La ganancia
+del mes es el **margen de lo vendido** menos los gastos del negocio, y la compra no figura como
+gasto. Tampoco lo que se le paga a un inversor ni lo que retiran los dueños.
+
+**La ganancia se calcula en un solo lugar:** `src/lib/numeros.ts`, que alimenta la pantalla
+**Números** (`/reportes`). Ahí están las dos preguntas juntas: *¿cuánto ganamos?* y *¿qué pasó
+con la plata?* (lo que entró y salió de la caja, por motivo). Caja muestra saldos y movimientos,
+no un resultado: antes mostraba «ingresos − egresos» como resultado del mes y daba negativo al
+comprar un auto o pagarle a un inversor.
 
 **3. El vendedor no ve costos ni márgenes.** Los roles no son decorativos: `veCostos()` corta
 las columnas y las pantallas sensibles. Felipe trabaja con stock, leads y ventas sin ver

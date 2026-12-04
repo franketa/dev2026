@@ -1,4 +1,4 @@
-import { notFound } from "next/navigation";
+import { notFound, redirect } from "next/navigation";
 import { sql } from "@/lib/db";
 import { requierePermiso } from "@/lib/auth";
 import { plata, fecha } from "@/lib/format";
@@ -30,22 +30,30 @@ export default async function Recibo({ params }: { params: Promise<any> }) {
     LEFT JOIN usuarios us ON us.id = v.vendedor_id
     WHERE vp.id = ${id}`;
   if (!p) notFound();
+  // El usado tomado en parte de pago no es plata recibida: no lleva recibo,
+  // figura en el boleto. Un recibo sobre el auto diría que el cliente entregó
+  // ese dinero.
+  if (p.medio === "permuta") redirect(`/documentos/boleto/${p.venta_id}`);
 
   const [emp, todos] = await Promise.all([
     sql`SELECT * FROM empresa WHERE id = 1`,
     // Solo lo cobrado hasta este recibo: reimprimir uno viejo no puede
-    // mostrar como entregados pagos que llegaron después.
+    // mostrar como entregados pagos que llegaron después. El usado en parte
+    // de pago cuenta siempre: es parte del trato desde el primer día.
     sql`SELECT id, medio, monto, moneda, cotizacion FROM venta_pagos
-        WHERE venta_id = ${p.venta_id} AND (fecha, id) <= (${p.fecha}::date, ${p.id})
+        WHERE venta_id = ${p.venta_id}
+          AND (medio = 'permuta' OR (fecha, id) <= (${p.fecha}::date, ${p.id}))
         ORDER BY fecha, id`,
   ]);
   const e = emp[0] || {};
 
   const enPesos = (x: any) => Number(x.monto) * (x.moneda === "USD" ? Number(x.cotizacion || 1) : 1);
   const total = Number(p.precio) - Number(p.descuento);
-  const acumulado = todos.reduce((a: number, x: any) => a + enPesos(x), 0);
-  const saldo = Math.max(0, total - acumulado);
-  const conPermuta = todos.some((x: any) => x.medio === "permuta");
+  // El usado baja lo que hay que pagar; el recibo es sobre esa diferencia.
+  const usado = todos.filter((x: any) => x.medio === "permuta").reduce((a: number, x: any) => a + enPesos(x), 0);
+  const aPagar = total - usado;
+  const entregado = todos.filter((x: any) => x.medio !== "permuta").reduce((a: number, x: any) => a + enPesos(x), 0);
+  const saldo = Math.max(0, aPagar - entregado);
 
   // El recibo lleva el número del boleto de la venta. Si la venta tiene más de
   // un cobro, del segundo en adelante se agrega -2, -3…, en el orden en que entraron.
@@ -147,9 +155,21 @@ export default async function Recibo({ params }: { params: Promise<any> }) {
               <td className="py-1.5">Total de la operación</td>
               <td className="py-1.5 text-right tabular">{plata(total)}</td>
             </tr>
+            {usado > 0 && (
+              <>
+                <tr className="border-b border-gray-200 print:border-black">
+                  <td className="py-1.5">Usado tomado en parte de pago (detallado en el boleto)</td>
+                  <td className="py-1.5 text-right tabular">− {plata(usado)}</td>
+                </tr>
+                <tr className="border-b border-gray-200 print:border-black">
+                  <td className="py-1.5">Diferencia a pagar</td>
+                  <td className="py-1.5 text-right tabular">{plata(aPagar)}</td>
+                </tr>
+              </>
+            )}
             <tr className="border-b border-gray-200 print:border-black">
-              <td className="py-1.5">Entregado hasta hoy (incluye este recibo{conPermuta ? " y el usado en parte de pago" : ""})</td>
-              <td className="py-1.5 text-right tabular">{plata(acumulado)}</td>
+              <td className="py-1.5">Pagado hasta hoy (incluye este recibo)</td>
+              <td className="py-1.5 text-right tabular">{plata(entregado)}</td>
             </tr>
             <tr className="font-bold">
               <td className="py-2">Saldo pendiente</td>

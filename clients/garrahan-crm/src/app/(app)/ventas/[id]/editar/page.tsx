@@ -6,7 +6,7 @@ import { sql } from "@/lib/db";
 import { requierePermiso } from "@/lib/auth";
 import { plata, fecha } from "@/lib/format";
 import { MEDIOS_PAGO, ESTADOS_LEAD } from "@/lib/constantes";
-import { recalcularSaldo, sincronizarAuto } from "@/lib/ventas";
+import { recalcularSaldo, sincronizarAuto, liberarNroBoleto, nroVenta } from "@/lib/ventas";
 import { clientesParaVenta, guardarCliente } from "@/lib/clientes";
 import CamposCliente from "@/components/campos-cliente";
 import { Encabezado, Panel, PanelTitulo, Boton, Campo, Tabla, TH, TD, FilaVacia, Chip } from "@/components/ui";
@@ -37,18 +37,23 @@ export default async function CorregirVenta({ params }: { params: Promise<any> }
                         JOIN vehiculos x ON x.id = vt.vehiculo_id WHERE vt.id = ${id}`;
   if (!v) notFound();
 
-  const [pagos, clientes, vendedores, sucursales] = await Promise.all([
+  const nro = nroVenta({ id, nro_boleto: v.nro_boleto });
+  const [pagos, clientes, vendedores, sucursales, cuentas] = await Promise.all([
     // La cuenta a la que entró cada cobro, con la misma regla que usa Quitar.
-    sql`SELECT p.*, (SELECT c.nombre FROM caja_movimientos m JOIN caja_cuentas c ON c.id = m.cuenta_id
-                     WHERE m.venta_pago_id = p.id
-                        OR (m.venta_pago_id IS NULL AND m.venta_id = p.venta_id AND m.tipo = 'ingreso'
-                            AND m.monto = p.monto AND m.moneda = p.moneda AND m.fecha = p.fecha)
-                     ORDER BY (m.venta_pago_id IS NOT NULL) DESC, m.id LIMIT 1) AS cuenta
-        FROM venta_pagos p WHERE p.venta_id = ${id} ORDER BY p.fecha, p.id`,
+    sql`SELECT p.*, mc.cuenta_id, mc.cuenta
+        FROM venta_pagos p
+        LEFT JOIN LATERAL (
+          SELECT m.cuenta_id, c.nombre AS cuenta FROM caja_movimientos m JOIN caja_cuentas c ON c.id = m.cuenta_id
+          WHERE m.venta_pago_id = p.id
+             OR (m.venta_pago_id IS NULL AND m.venta_id = p.venta_id AND m.tipo = 'ingreso'
+                 AND m.monto = p.monto AND m.moneda = p.moneda AND m.fecha = p.fecha)
+          ORDER BY (m.venta_pago_id IS NOT NULL) DESC, m.id LIMIT 1) mc ON true
+        WHERE p.venta_id = ${id} ORDER BY p.fecha, p.id`,
     clientesParaVenta(sql),
     sql`SELECT id, nombre FROM usuarios
         WHERE (activo AND rol IN ('vendedor','gerente','dueno')) OR id = ${v.vendedor_id ?? 0} ORDER BY nombre`,
     sql`SELECT id, nombre FROM sucursales WHERE activa OR id = ${v.sucursal_id ?? 0} ORDER BY nombre`,
+    sql`SELECT id, nombre, moneda FROM caja_cuentas WHERE activa ORDER BY principal DESC, posicion, id`,
   ]);
 
   /* ------------------------------------------------------------- datos */
@@ -69,7 +74,7 @@ export default async function CorregirVenta({ params }: { params: Promise<any> }
     if (nro !== null) {
       if (!(nro > 0) || !Number.isInteger(nro)) return avisoError("El número de boleto tiene que ser un número entero.");
       const [otra] = await sql`SELECT id FROM ventas WHERE nro_boleto = ${nro} AND id <> ${id}`;
-      if (otra) return avisoError(`El boleto N° ${nro} ya es de la venta #${otra.id}.`);
+      if (otra) return avisoError(`El N° ${nro} ya es de otra venta.`);
     }
 
     const [antes] = await sql`SELECT * FROM ventas WHERE id = ${id}`;
@@ -127,6 +132,45 @@ export default async function CorregirVenta({ params }: { params: Promise<any> }
     await avisoOk("Cobro quitado de la venta y de la caja");
   }
 
+  /**
+   * El cobro entró a una cuenta equivocada (por ejemplo, quedó la que venía
+   * elegida): se pasa a la correcta sin quitarlo y volver a cargarlo.
+   */
+  async function moverPago(fd: FormData) {
+    "use server";
+    const usr = await soloDueno();
+    if (!usr) return avisoError(SIN_PERMISO);
+    const pagoId = Number(fd.get("pago") || 0);
+    const cuentaId = Number(fd.get("cuenta") || 0);
+    const [p] = await sql`SELECT * FROM venta_pagos WHERE id = ${pagoId} AND venta_id = ${id}`;
+    if (!p) return avisoError("Ese cobro ya no está.");
+    const [cuenta] = await sql`SELECT id, nombre, moneda FROM caja_cuentas WHERE id = ${cuentaId} AND activa`;
+    if (!cuenta) return avisoError("Elegí la cuenta.");
+    const [mov] = await sql`
+      SELECT m.id, m.cuenta_id, m.moneda, c.nombre AS cuenta FROM caja_movimientos m
+      JOIN caja_cuentas c ON c.id = m.cuenta_id
+      WHERE m.venta_pago_id = ${p.id}
+         OR (m.venta_pago_id IS NULL AND m.venta_id = ${id} AND m.tipo = 'ingreso'
+             AND m.monto = ${p.monto} AND m.moneda = ${p.moneda} AND m.fecha = ${p.fecha})
+      ORDER BY (m.venta_pago_id IS NOT NULL) DESC, m.id LIMIT 1`;
+    if (!mov) return avisoError("Ese cobro no entró a la caja: no hay nada que cambiar de cuenta.");
+    if (Number(mov.cuenta_id) === cuentaId) return avisoError(`Ya está en ${cuenta.nombre}.`);
+    if (cuenta.moneda !== mov.moneda) {
+      return avisoError(`El cobro es en ${mov.moneda === "USD" ? "dólares" : "pesos"}: elegí una cuenta de esa moneda.`);
+    }
+    await sql.begin(async (tx) => {
+      // De paso queda atado a su cobro, si era de los cargados antes del vínculo.
+      await tx`UPDATE caja_movimientos SET cuenta_id = ${cuentaId}, venta_pago_id = ${p.id} WHERE id = ${mov.id}`;
+      await tx`INSERT INTO auditoria (usuario_id, entidad, entidad_id, accion, detalle)
+               VALUES (${usr.id}, 'venta', ${id}, 'mover_cobro',
+                       ${`${MEDIOS_PAGO[p.medio] || p.medio} ${plata(p.monto, p.moneda)} del ${fecha(p.fecha)}: ` +
+                         `${mov.cuenta} → ${cuenta.nombre}`})`;
+    });
+    revalidatePath(`/ventas/${id}`);
+    revalidatePath("/caja");
+    await avisoOk(`Cobro pasado a ${cuenta.nombre}`);
+  }
+
   /* ------------------------------------------------------ la venta entera */
   async function borrar() {
     "use server";
@@ -142,6 +186,8 @@ export default async function CorregirVenta({ params }: { params: Promise<any> }
       await tx`DELETE FROM cobranzas WHERE venta_id = ${id}`;
       // Pagos, financiación y postventa se van con la venta (ON DELETE CASCADE).
       await tx`DELETE FROM ventas WHERE id = ${id}`;
+      // Si era la última, su número queda libre para la próxima venta.
+      await liberarNroBoleto(vt.nro_boleto, tx);
       estadoAuto = await sincronizarAuto(vt.vehiculo_id, tx);
 
       if (vt.lead_id) {
@@ -151,7 +197,7 @@ export default async function CorregirVenta({ params }: { params: Promise<any> }
                                     actualizado_en = now() WHERE id = ${vt.lead_id}`;
         }
         await tx`INSERT INTO lead_interacciones (lead_id, tipo, detalle, usuario_id)
-                 VALUES (${vt.lead_id}, 'nota', ${"Se borró la venta #" + id + ", cargada por error"}, ${usr.id})`;
+                 VALUES (${vt.lead_id}, 'nota', ${"Se borró la venta N° " + (vt.nro_boleto ?? id) + ", cargada por error"}, ${usr.id})`;
       }
       await tx`INSERT INTO auditoria (usuario_id, entidad, entidad_id, accion, detalle)
                VALUES (${usr.id}, 'venta', ${id}, 'borrar',
@@ -160,14 +206,14 @@ export default async function CorregirVenta({ params }: { params: Promise<any> }
     });
     revalidatePath("/ventas");
     revalidatePath("/caja");
-    await avisoOk(`Venta #${id} borrada. ` + (estadoAuto === "disponible" ? "La unidad volvió al stock y a la web."
+    await avisoOk(`Venta N° ${vt.nro_boleto ?? id} borrada. ` + (estadoAuto === "disponible" ? "La unidad volvió al stock y a la web."
       : estadoAuto === "vendido" ? "La unidad sigue vendida por la otra venta." : "La unidad sigue señada por la otra venta."));
     redirect("/ventas");
   }
 
   return (
     <>
-      <Encabezado volver={`/ventas/${id}`} titulo={`Corregir venta #${id}`}
+      <Encabezado volver={`/ventas/${id}`} titulo={`Corregir venta N° ${nro}`}
         detalle={`${v.marca} ${v.modelo} ${v.anio || ""}. Lo que cambies queda en Auditoría con cómo estaba antes.`} />
 
       <div className="space-y-4 max-w-5xl">
@@ -178,7 +224,7 @@ export default async function CorregirVenta({ params }: { params: Promise<any> }
             <Campo label="Fecha">
               <input name="fecha" type="date" required className="campo" defaultValue={iso(v.fecha)} />
             </Campo>
-            <Campo label="N° de boleto">
+            <Campo label="N° de venta y de boleto">
               <input name="nro_boleto" type="number" min="1" step="1" className="campo"
                 defaultValue={v.nro_boleto ?? ""} />
             </Campo>
@@ -234,7 +280,7 @@ export default async function CorregirVenta({ params }: { params: Promise<any> }
         <Panel padding={false}>
           <div className="p-5 pb-0">
             <PanelTitulo titulo="Cobros"
-              detalle="Quitá el que se cargó de más: sale de la venta y de la caja, y el saldo se recalcula." />
+              detalle="Si un cobro entró a la cuenta equivocada, pasalo a la correcta. Si se cargó de más, quitalo: sale de la venta y de la caja, y el saldo se recalcula." />
           </div>
           <Tabla className="border-0 rounded-none bg-transparent">
             <thead>
@@ -245,11 +291,25 @@ export default async function CorregirVenta({ params }: { params: Promise<any> }
               {pagos.map((p: any) => (
                 <tr key={p.id}>
                   <TD className="font-medium">
-                    {MEDIOS_PAGO[p.medio] || p.medio}
+                    {p.medio === "permuta" ? "Usado en parte de pago" : MEDIOS_PAGO[p.medio] || p.medio}
                     {p.es_sena && <span className="ml-2"><Chip tono="azul">Seña</Chip></span>}
                   </TD>
                   <TD className="text-[var(--c-tinta-media)]">{fecha(p.fecha)}</TD>
-                  <TD className="text-[var(--c-tinta-media)]">{p.cuenta || "No entró a caja"}</TD>
+                  <TD className="text-[var(--c-tinta-media)]">
+                    {!p.cuenta_id ? "No entró a caja" : (
+                      <form action={moverPago} className="flex items-center gap-2">
+                        <input type="hidden" name="pago" value={p.id} />
+                        <select name="cuenta" defaultValue={p.cuenta_id} aria-label="Cuenta a la que entró"
+                          className="campo py-1 w-auto min-w-[150px] text-[12.5px]">
+                          {/* La cuenta actual va siempre, aunque ya no esté activa. */}
+                          {!cuentas.some((c: any) => c.id === p.cuenta_id) && <option value={p.cuenta_id}>{p.cuenta}</option>}
+                          {cuentas.filter((c: any) => c.moneda === p.moneda)
+                            .map((c: any) => <option key={c.id} value={c.id}>{c.nombre}</option>)}
+                        </select>
+                        <Boton tipo="submit" variante="suave" className="py-1 px-2.5 text-[12px]">Cambiar</Boton>
+                      </form>
+                    )}
+                  </TD>
                   <TD alinear="right">{plata(p.monto, p.moneda)}</TD>
                   <TD alinear="right">
                     <form action={quitarPago} className="inline-flex items-center gap-2">
@@ -276,7 +336,7 @@ export default async function CorregirVenta({ params }: { params: Promise<any> }
           )}
           <form action={borrar} className="flex flex-wrap items-center gap-3">
             <label className="flex items-center gap-2 text-[13px] text-[var(--c-tinta-media)]">
-              <input type="checkbox" required /> Sí, borrar la venta #{id}
+              <input type="checkbox" required /> Sí, borrar la venta N° {nro}
             </label>
             <Boton tipo="submit" variante="peligro"><Trash2 size={15} /> Borrar la venta</Boton>
           </form>

@@ -5,7 +5,7 @@ import { Trash2 } from "lucide-react";
 import { avisoOk, avisoError, SIN_PERMISO } from "@/lib/aviso";
 import { sql } from "@/lib/db";
 import { requierePermiso } from "@/lib/auth";
-import { leerMovimiento, guardarMovimiento } from "@/lib/caja";
+import { leerMovimiento, guardarMovimiento, anotarEnInversor } from "@/lib/caja";
 import { vehiculosParaCostos } from "@/lib/costos";
 import { plata, fecha } from "@/lib/format";
 import { CATEGORIAS } from "@/lib/constantes";
@@ -35,11 +35,13 @@ export default async function CorregirMovimiento({ params }: { params: Promise<a
   const id = Number((await params).id) || 0;
   const [mv] = await sql`SELECT * FROM caja_movimientos WHERE id = ${id}`;
   if (!mv) notFound();
-  const [cuentas, vehiculos] = await Promise.all([
+  const [cuentas, vehiculos, inversores] = await Promise.all([
     sql`SELECT id, nombre FROM caja_cuentas
         WHERE activa OR id IN (${mv.cuenta_id}, ${mv.cuenta_destino_id ?? 0})
         ORDER BY posicion, id`,
     vehiculosParaCostos(sql),
+    sql`SELECT id, nombre FROM inversores
+        WHERE activo OR id = ${mv.inversor_id ?? 0} ORDER BY tipo, nombre`,
   ]);
   const atado = !!(mv.venta_id || mv.costo_id);
 
@@ -72,12 +74,16 @@ export default async function CorregirMovimiento({ params }: { params: Promise<a
           fecha = ${d.fecha}, tipo = ${d.tipo}, cuenta_id = ${d.cuenta}, cuenta_destino_id = ${d.destino},
           categoria = ${d.categoria}, descripcion = ${d.descripcion}, contraparte = ${d.contraparte},
           monto = ${d.monto}, moneda = ${d.moneda}, cotizacion = ${d.cotizacion},
-          equivalente_ars = ${d.equivalente}, forma_pago = ${d.forma_pago}
+          equivalente_ars = ${d.equivalente}, forma_pago = ${d.forma_pago}, inversor_id = ${d.inversor}
         WHERE id = ${id}`;
+      // La cuenta del inversor sigue al movimiento: si dejó de ser un pago o
+      // un aporte, su anotación se va; si cambió el monto, cambia también.
+      await anotarEnInversor(tx, id, d);
       await tx`INSERT INTO auditoria (usuario_id, entidad, entidad_id, accion, detalle)
                VALUES (${usr.id}, 'caja', ${id}, 'corregir', ${"Antes: " + resumen(antes)})`;
     });
     revalidatePath("/caja");
+    revalidatePath("/inversores");
     await avisoOk("Movimiento corregido");
     redirect("/caja");
   }
@@ -94,6 +100,7 @@ export default async function CorregirMovimiento({ params }: { params: Promise<a
                VALUES (${usr.id}, 'caja', ${id}, 'borrar', ${resumen(antes)})`;
     });
     revalidatePath("/caja");
+    revalidatePath("/inversores");
     await avisoOk("Movimiento borrado");
     redirect("/caja");
   }
@@ -122,7 +129,7 @@ export default async function CorregirMovimiento({ params }: { params: Promise<a
     tipo: mv.tipo, cuenta: String(mv.cuenta_id), destino: mv.cuenta_destino_id ? String(mv.cuenta_destino_id) : "",
     categoria: mv.categoria || "", descripcion: mv.descripcion || "", contraparte: mv.contraparte || "",
     monto: String(Number(mv.monto)), moneda: mv.moneda, cotizacion: String(Number(mv.cotizacion)),
-    forma_pago: mv.forma_pago || "",
+    forma_pago: mv.forma_pago || "", inversor: mv.inversor_id ? String(mv.inversor_id) : "",
   };
 
   return (
@@ -131,7 +138,7 @@ export default async function CorregirMovimiento({ params }: { params: Promise<a
         detalle="El cambio impacta en el saldo de la cuenta. Cómo estaba antes queda guardado en Auditoría." />
       <Panel>
         <form action={guardar} className="grid sm:grid-cols-4 gap-3 items-end">
-          <CamposMovimiento cuentas={cuentas as any} vehiculos={vehiculos as any} inicial={inicial} />
+          <CamposMovimiento cuentas={cuentas as any} vehiculos={vehiculos as any} inversores={inversores as any} inicial={inicial} />
           <div className="sm:col-span-4 flex flex-wrap gap-2">
             <Boton tipo="submit">Guardar cambios</Boton>
             <Boton href="/caja" variante="fantasma">Cancelar</Boton>

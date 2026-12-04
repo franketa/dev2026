@@ -333,7 +333,7 @@ const buscar_ventas: Consulta = {
       type: "object",
       properties: {
         texto: { type: "string", description: "Comprador, unidad o patente." },
-        numero: { type: "integer", description: "Número de venta (#) o de boleto." },
+        numero: { type: "integer", description: "Número de la venta: el que dice el usuario, que es el de su boleto." },
         estado: {
           type: "string",
           enum: ["abiertas", "todas", ...Object.keys(ESTADOS_VENTA)],
@@ -350,11 +350,11 @@ const buscar_ventas: Consulta = {
       : estado === "abiertas" ? sql`vt.estado IN ('reserva','en_proceso')`
       : sql`vt.estado = ${estado}`;
     const filas = await ventasConSaldo(sql`
-      ${porEstado} AND ${n ? sql`(vt.id = ${n} OR vt.nro_boleto = ${n})` : sql`TRUE`}
+      ${porEstado} AND ${n ? sql`(vt.nro_boleto = ${n} OR (vt.id = ${n} AND NOT EXISTS (SELECT 1 FROM ventas z WHERE z.nro_boleto = ${n})))` : sql`TRUE`}
       AND ${contiene(palabras(i.texto), sql`concat_ws(' ', x.marca, x.modelo, x.anio, x.dominio, c.nombre, c.apellido)`)}`, 25);
     return {
       ventas: filas.map((v: any) => ({
-        venta_id: v.id, boleto: v.nro_boleto, fecha: dia(v.fecha),
+        venta_id: v.id, numero: v.nro_boleto ?? v.id, fecha: dia(v.fecha),
         estado: ESTADOS_VENTA[v.estado]?.label || v.estado,
         unidad: unidad(v), patente: v.dominio, comprador: persona(v) || "sin cargar", vendedor: v.vendedor,
         total: plata(v.total), cobrado: plata(v.cobrado), saldo: plata(Math.max(0, Number(v.total) - Number(v.cobrado))),
@@ -384,7 +384,7 @@ const ver_venta: Consulta = {
     ]);
     const total = Number(v.total);
     return {
-      venta_id: v.id, boleto: v.nro_boleto, fecha: dia(v.fecha),
+      venta_id: v.id, numero: v.nro_boleto ?? v.id, fecha: dia(v.fecha),
       estado: ESTADOS_VENTA[v.estado]?.label || v.estado,
       tramite: ESTADOS_TRAMITE[v.estado_tramite] || v.estado_tramite,
       unidad: unidad(v), patente: v.dominio, vehiculo_id: v.vehiculo_id,
@@ -419,11 +419,14 @@ const datos_de_referencia: Consulta = {
   async leer(ctx) {
     if (!puede(ctx.usr, "ventas")) return NO;
     const [cuentas, dolar] = await Promise.all([
-      sql`SELECT id, nombre, tipo, moneda FROM caja_cuentas WHERE activa ORDER BY posicion, nombre`,
+      sql`SELECT id, nombre, tipo, moneda, principal FROM caja_cuentas WHERE activa ORDER BY principal DESC, posicion, nombre`,
       cotizacionDeHoy(),
     ]);
     return {
-      cuentas_de_caja: cuentas.map((c: any) => ({ cuenta_id: c.id, nombre: c.nombre, tipo: c.tipo, moneda: c.moneda })),
+      // La que va si el usuario no dice a qué cuenta entra la plata.
+      cuentas_de_caja: cuentas.map((c: any) => ({
+        cuenta_id: c.id, nombre: c.nombre, tipo: c.tipo, moneda: c.moneda, ...(c.principal ? { por_defecto: true } : {}),
+      })),
       dolar_hoy: dolar ? { valor: Number(dolar.valor), fecha: dia(dolar.fecha) } : "sin cotización cargada",
     };
   },
@@ -871,7 +874,7 @@ const crear_venta: Cambio = {
     }
     const otra = await ventaActiva(v.id);
     if (otra) {
-      return { error: `Esa unidad ya tiene la venta #${otra.id} (${ESTADOS_VENTA[otra.estado]?.label || otra.estado}). ` +
+      return { error: `Esa unidad ya tiene la venta N° ${otra.nro_boleto ?? otra.id} (${ESTADOS_VENTA[otra.estado]?.label || otra.estado}). ` +
         "Si hay que cobrarle o cerrarla, usá registrar_cobro o cambiar_estado_venta sobre esa venta." };
     }
     const operacion = str(i.operacion) || "";
@@ -995,7 +998,7 @@ const crear_venta: Cambio = {
   },
   async ejecutar(usr, d) {
     const r = await crearVenta(usr, aFormulario(d.campos));
-    return "error" in r ? r : { ok: true, texto: `Venta #${r.id} de ${d.unidad}. ${r.mensaje}`, ruta: `/ventas/${r.id}` };
+    return "error" in r ? r : { ok: true, texto: `Venta N° ${r.nro} de ${d.unidad}. ${r.mensaje}`, ruta: `/ventas/${r.id}` };
   },
 };
 
@@ -1003,7 +1006,7 @@ const crear_venta: Cambio = {
 async function ventaParaOperar(id: unknown) {
   const [v]: any[] = await ventasConSaldo(sql`vt.id = ${ent(id)}`, 1);
   if (!v) return null;
-  return { ...v, saldo: Math.max(0, Number(v.total) - Number(v.cobrado)), nombre: `la venta #${v.id} (${unidad(v)}${persona(v) ? " — " + persona(v) : ""})` };
+  return { ...v, saldo: Math.max(0, Number(v.total) - Number(v.cobrado)), nombre: `la venta N° ${v.nro_boleto ?? v.id} (${unidad(v)}${persona(v) ? " — " + persona(v) : ""})` };
 }
 
 const registrar_cobro: Cambio = {
@@ -1011,7 +1014,8 @@ const registrar_cobro: Cambio = {
     name: "registrar_cobro",
     description:
       "Registra plata que entra por una venta o reserva que ya existe: un refuerzo de seña, una cuota del saldo, el " +
-      "pago final. Baja el saldo, entra a la cuenta de caja y genera el recibo. Buscá antes la venta con buscar_ventas.",
+      "pago final. Baja el saldo, entra a la cuenta de caja y genera el recibo. Si no dicen a qué cuenta, va la marcada " +
+      "por_defecto en datos_de_referencia (de la moneda del pago). Buscá antes la venta con buscar_ventas.",
     input_schema: {
       type: "object",
       properties: {
@@ -1057,7 +1061,11 @@ const registrar_cobro: Cambio = {
   },
   async ejecutar(usr, d) {
     const r = await registrarPago(usr, d.venta_id, aFormulario(d.campos));
-    return "error" in r ? r
+    if ("error" in r) return r;
+    // El usado en parte de pago no lleva recibo: figura en el boleto.
+    const esUsado = (d.campos as [string, string][]).some(([k, x]) => k === "medio" && x === "permuta");
+    return esUsado
+      ? { ok: true, texto: `Usado en parte de pago anotado en ${d.nombre}. Sale en el boleto`, ruta: `/documentos/boleto/${d.venta_id}` }
       : { ok: true, texto: `${r.esSena ? "Seña registrada" : "Cobro registrado"} en ${d.nombre}. Abrí el recibo`, ruta: `/documentos/recibo/${r.pagoId}` };
   },
 };

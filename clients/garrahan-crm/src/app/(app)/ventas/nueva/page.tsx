@@ -28,7 +28,7 @@ export default async function NuevaVenta({ searchParams }: { searchParams: Promi
     sql`SELECT id, nombre, comision_pct FROM usuarios
         WHERE activo AND rol IN ('vendedor','gerente','dueno') ORDER BY nombre`,
     sql`SELECT id, nombre FROM sucursales WHERE activa ORDER BY nombre`,
-    sql`SELECT id, nombre, moneda FROM caja_cuentas WHERE activa ORDER BY nombre`,
+    sql`SELECT id, nombre, moneda FROM caja_cuentas WHERE activa ORDER BY principal DESC, posicion, id`,
     p.lead
       ? sql`SELECT id, nombre, telefono, email, cliente_id, vehiculo_id FROM leads WHERE id = ${p.lead}`
       : Promise.resolve([]),
@@ -58,7 +58,7 @@ export default async function NuevaVenta({ searchParams }: { searchParams: Promi
         <Panel className="max-w-5xl mb-4 border-[var(--c-amarillo-borde)]">
           <p className="text-[13px] text-[var(--c-tinta-clara)]">
             Esta unidad ya tiene la <Link href={`/ventas/${yaVendida.id}`} className="text-[var(--c-enlace)] hover:underline">
-            venta #{yaVendida.id}</Link> ({ESTADOS_VENTA[yaVendida.estado]?.label || yaVendida.estado}).
+            venta N° {yaVendida.nro_boleto ?? yaVendida.id}</Link> ({ESTADOS_VENTA[yaVendida.estado]?.label || yaVendida.estado}).
             Para pasarla a completada o corregir algo, entrá a esa venta: no hace falta cargar otra.
           </p>
         </Panel>

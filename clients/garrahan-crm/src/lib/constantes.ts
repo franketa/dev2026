@@ -120,6 +120,8 @@ export const CATEGORIAS: { valor: string; label: string; tipo: "ingreso" | "gast
   { valor: "servicios_taller", label: "Servicios/Taller", tipo: "ingreso",
     ayuda: "Lo que cobra el taller por trabajos a terceros." },
   { valor: "otros_ingresos", label: "Otros ingresos",     tipo: "ingreso" },
+  { valor: "aporte_inversor", label: "Aporte de inversor", tipo: "ingreso",
+    ayuda: "Plata que pone un inversor. Entra a la caja y queda anotada en su cuenta. No es ganancia del negocio." },
   { valor: "compra_unidad",  label: "Compra de unidades", tipo: "gasto",
     ayuda: "La compra de un auto. Conviene cargarla al dar de alta la unidad, que ya la registra en Caja." },
   { valor: "prep_unidad",    label: "Prep. de unidades",  tipo: "gasto",
@@ -138,7 +140,9 @@ export const CATEGORIAS: { valor: string; label: string; tipo: "ingreso" | "gast
     ayuda: "Arreglos de un auto que ya se vendió." },
   { valor: "pago_obra",      label: "Pago de obra",       tipo: "gasto" },
   { valor: "retiro_socios",  label: "Retiro de efectivo (dueños)", tipo: "gasto",
-    ayuda: "Lo que se llevan los dueños. Baja la caja, pero no resta del resultado del mes." },
+    ayuda: "Lo que se llevan los dueños. Baja la caja, pero no resta de la ganancia del mes." },
+  { valor: "pago_inversor",  label: "Pago a inversor",    tipo: "gasto",
+    ayuda: "Plata que se le da a un inversor: su capital o su parte de una venta. Baja la caja y queda anotada en su cuenta. No es un gasto del negocio." },
   { valor: "otros_gastos",   label: "Otros gastos",       tipo: "gasto" },
 ];
 
@@ -161,6 +165,17 @@ export const CATEGORIAS_INVENTARIO = ["compra_unidad", "prep_unidad"];
 
 /** Lo que se llevan los dueños sale de la caja pero no es gasto: es lo que ganó el negocio. */
 export const CATEGORIA_RETIRO = "retiro_socios";
+
+/**
+ * La plata de un inversor que pasa por la caja: lo que pone y lo que se le
+ * paga. Mueve la caja y su cuenta, pero no es ingreso ni gasto del negocio.
+ */
+export const CATEGORIA_APORTE_INVERSOR = "aporte_inversor";
+export const CATEGORIA_PAGO_INVERSOR = "pago_inversor";
+export const CATEGORIAS_INVERSOR = [CATEGORIA_APORTE_INVERSOR, CATEGORIA_PAGO_INVERSOR];
+
+/** Los cobros de una venta: la ganancia de esa venta es su margen, no lo cobrado. */
+export const CATEGORIAS_COBRO_VENTA = ["venta_usado", "venta_0km"];
 
 export const TIPOS_COSTO = [
   "Mecánica", "Chapa y pintura", "Detailing", "Repuestos", "Neumáticos",

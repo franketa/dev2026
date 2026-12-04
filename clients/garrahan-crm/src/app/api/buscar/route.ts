@@ -32,12 +32,12 @@ export async function GET(req: Request) {
     sql`SELECT id, nombre, telefono, estado FROM leads
         WHERE nombre ILIKE ${like} OR telefono ILIKE ${like} OR email ILIKE ${like}
         ORDER BY actualizado_en DESC LIMIT 5`,
-    sql`SELECT v.id, v.fecha, v.precio, v.descuento, v.estado,
+    sql`SELECT v.id, v.nro_boleto, v.fecha, v.precio, v.descuento, v.estado,
                x.marca, x.modelo, c.nombre AS cliente
         FROM ventas v
         JOIN vehiculos x ON x.id = v.vehiculo_id
         LEFT JOIN clientes c ON c.id = v.cliente_id
-        WHERE v.id = ${comoNumero} OR c.nombre ILIKE ${like}
+        WHERE v.nro_boleto = ${comoNumero} OR c.nombre ILIKE ${like}
            OR x.dominio ILIKE ${like} OR (x.marca || ' ' || x.modelo) ILIKE ${like}
         ORDER BY v.fecha DESC LIMIT 5`,
   ]);
@@ -67,7 +67,7 @@ export async function GET(req: Request) {
     })),
     ...ventas.map((v: any) => ({
       grupo: "Ventas",
-      titulo: `Venta #${v.id} — ${v.marca} ${v.modelo}`,
+      titulo: `Venta N° ${v.nro_boleto ?? v.id} — ${v.marca} ${v.modelo}`,
       detalle: [v.cliente, v.estado, verPrecios ? pesos(Number(v.precio) - Number(v.descuento)) : null]
         .filter(Boolean).join(" · "),
       href: `/ventas/${v.id}`,

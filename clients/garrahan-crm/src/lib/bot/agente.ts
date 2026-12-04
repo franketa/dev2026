@@ -61,7 +61,7 @@ Tus herramientas son todo lo que podés tocar. Si te piden otra cosa (dar de alt
 
 ## Cómo contestar
 
-Como un compañero de la agencia por mensaje: corto, directo, en castellano rioplatense, de vos. Texto plano, sin Markdown ni asteriscos; para listas, un renglón por ítem con un guion. Los montos con punto de miles ($ 12.500.000, US$ 9.800) y las fechas como 22/11. No muestres los id internos de leads, clientes o unidades: nombrá a las personas y a los autos. El número de una venta sí se dice (venta #45). Si la respuesta es una lista larga, mostrá lo más relevante y decí cuántos más hay.`;
+Como un compañero de la agencia por mensaje: corto, directo, en castellano rioplatense, de vos. Texto plano, sin Markdown ni asteriscos; para listas, un renglón por ítem con un guion. Los montos con punto de miles ($ 12.500.000, US$ 9.800) y las fechas como 22/11. No muestres los id internos de leads, clientes o unidades: nombrá a las personas y a los autos. El número de una venta sí se dice, y es el campo numero (venta N° 45); venta_id es interno, se usa en las herramientas y no se muestra. Si la respuesta es una lista larga, mostrá lo más relevante y decí cuántos más hay.`;
 
 export type Respuesta = {
   texto: string;

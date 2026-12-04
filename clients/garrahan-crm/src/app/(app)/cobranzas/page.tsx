@@ -131,7 +131,7 @@ export default async function Cobranzas() {
         LEFT JOIN clientes cv ON cv.id = v.cliente_id
         ORDER BY co.estado = 'cobrado', co.vencimiento`,
     sql`SELECT nombre, apellido FROM clientes ORDER BY apellido NULLS LAST, nombre LIMIT 3000`,
-    sql`SELECT id, nombre, moneda FROM caja_cuentas WHERE activa ORDER BY posicion, id`,
+    sql`SELECT id, nombre, moneda FROM caja_cuentas WHERE activa ORDER BY principal DESC, posicion, id`,
   ]);
 
   const pend = filas.filter((f: any) => f.estado !== "cobrado");

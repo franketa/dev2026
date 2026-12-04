@@ -10,7 +10,7 @@ import { leerMovimiento, guardarMovimiento } from "@/lib/caja";
 import { vehiculosParaCostos } from "@/lib/costos";
 import {
   Encabezado, KPI, GrillaKPI, Panel, PanelTitulo, Chip, Tabla, TH, TD,
-  FilaVacia, Boton, Campo, Monto,
+  FilaVacia, Boton, Monto,
 } from "@/components/ui";
 import Exportar from "@/components/exportar";
 import ImprimirListado from "@/components/imprimir-listado";
@@ -35,33 +35,25 @@ export default async function Caja({ searchParams }: { searchParams: Promise<any
     ? sql`WHERE m.tipo = 'egreso' AND m.categoria = 'prep_unidad' AND m.vehiculo_id IS NULL`
     : cuentaF ? sql`WHERE m.cuenta_id = ${Number(cuentaF)}` : sql``;
 
-  const [saldos, movimientos, cuentas, mes, porCategoria, vehiculos, [huerfanos]] = await Promise.all([
+  const [saldos, movimientos, cuentas, inversores, vehiculos, [huerfanos]] = await Promise.all([
     sql`SELECT s.* FROM v_saldos s JOIN caja_cuentas c ON c.id = s.id
         WHERE c.activa ORDER BY s.moneda, c.posicion, s.id`,
-    sql`SELECT m.*, c.nombre AS cuenta, cd.nombre AS destino, v.dominio, v.marca, v.modelo
+    sql`SELECT m.*, c.nombre AS cuenta, cd.nombre AS destino, v.dominio, v.marca, v.modelo, i.nombre AS inversor
         FROM caja_movimientos m
         JOIN caja_cuentas c ON c.id = m.cuenta_id
         LEFT JOIN caja_cuentas cd ON cd.id = m.cuenta_destino_id
         LEFT JOIN vehiculos v ON v.id = m.vehiculo_id
+        LEFT JOIN inversores i ON i.id = m.inversor_id
         ${where}
         ORDER BY m.fecha DESC, m.id DESC LIMIT 120`,
-    sql`SELECT id, nombre, moneda FROM caja_cuentas WHERE activa ORDER BY posicion, id`,
-    sql`SELECT
-          COALESCE(SUM(equivalente_ars) FILTER (WHERE tipo = 'ingreso'),0) AS ingresos,
-          COALESCE(SUM(equivalente_ars) FILTER (WHERE tipo = 'egreso'),0) AS egresos
-        FROM caja_movimientos
-        WHERE fecha >= date_trunc('month', current_date) AND tipo <> 'transferencia'`,
-    sql`SELECT categoria, SUM(equivalente_ars) AS total
-        FROM caja_movimientos
-        WHERE tipo = 'egreso' AND fecha >= date_trunc('month', current_date)
-          AND categoria IS NOT NULL
-        GROUP BY categoria ORDER BY total DESC LIMIT 8`,
+    // La cuenta por defecto va primera: es la que queda elegida.
+    sql`SELECT id, nombre, moneda FROM caja_cuentas WHERE activa ORDER BY principal DESC, posicion, id`,
+    sql`SELECT id, nombre FROM inversores WHERE activo ORDER BY tipo, nombre`,
     vehiculosParaCostos(sql),
     sql`SELECT count(*)::int AS n, COALESCE(SUM(equivalente_ars),0) AS total FROM caja_movimientos
         WHERE tipo = 'egreso' AND categoria = 'prep_unidad' AND vehiculo_id IS NULL`,
   ]);
 
-  const m = mes[0] || {};
   const totalArs = saldos.filter((s: any) => s.moneda === "ARS")
     .reduce((a: number, s: any) => a + Number(s.saldo), 0);
   const totalUsd = saldos.filter((s: any) => s.moneda === "USD")
@@ -79,29 +71,31 @@ export default async function Caja({ searchParams }: { searchParams: Promise<any
     const tipo = d.tipo;
     revalidatePath("/caja");
     for (const v of d.vehiculos) revalidatePath(`/vehiculos/${v}`);
-    await avisoOk(d.vehiculos.length > 1 ? `Egreso registrado y repartido entre ${d.vehiculos.length} autos`
+    if (d.inversor) revalidatePath("/inversores");
+    await avisoOk(d.inversor ? (tipo === "ingreso" ? "Aporte registrado en la caja y en la cuenta del inversor"
+        : "Pago registrado en la caja y en la cuenta del inversor")
+      : d.vehiculos.length > 1 ? `Egreso registrado y repartido entre ${d.vehiculos.length} autos`
       : d.vehiculos.length ? "Egreso registrado y sumado al costo del auto"
       : tipo === "ingreso" ? "Ingreso registrado" : tipo === "transferencia" ? "Transferencia registrada" : "Egreso registrado");
   }
 
   return (
     <>
-      <Encabezado titulo="Caja" detalle="Todos los movimientos, en las cuentas reales de la agencia."
+      <Encabezado titulo="Caja" detalle="La plata que hay y cada movimiento, en las cuentas reales de la agencia."
         acciones={<><ImprimirListado /><Exportar que="caja" />
           <Boton href="/caja/cuentas" variante="suave">Cuentas</Boton></>} />
 
-      <GrillaKPI>
+      {/* Acá solo va cuánta plata hay. Si el mes dio ganancia o no se mira en
+          Números: que salga más plata de la que entró no es perder (se puede
+          haber comprado un auto o pagado a un inversor), y mostrar acá un
+          «resultado» con la resta de la caja confundía. */}
+      <GrillaKPI cols={2}>
         {/* Pesos y dólares van separados: sumarlos a una cotización del día
             da un número que no existe en ninguna caja. */}
         <KPI label="Caja en pesos" valor={plataCorta(totalArs)}
              detalle={`${saldos.filter((s: any) => s.moneda === "ARS").length} cuentas`} />
         <KPI label="Caja en dólares" valor={plata(totalUsd, "USD")}
              detalle={`${saldos.filter((s: any) => s.moneda === "USD").length} cuentas`} />
-        <KPI label="Ingresos del mes" valor={plataCorta(m.ingresos)} tono="verde"
-             detalle={`egresos ${plataCorta(m.egresos)}`} />
-        <KPI label="Resultado del mes"
-             valor={<Monto valor={Number(m.ingresos) - Number(m.egresos)} signo />}
-             detalle="sin contar compras de unidades" />
       </GrillaKPI>
 
       {/* ------------------------------------------------------ cuentas */}
@@ -130,38 +124,17 @@ export default async function Caja({ searchParams }: { searchParams: Promise<any
         </div>
       )}
 
-      <div className="grid lg:grid-cols-3 gap-4 mt-4">
-        {/* ------------------------------------------------- nuevo movimiento */}
-        <Panel className="lg:col-span-2">
-          <PanelTitulo titulo="Nuevo movimiento"
-            detalle="Si el gasto es de un auto para vender, elegí Prep. de unidades y el auto: se suma a su costo." />
-          <form action={nuevoMovimiento} className="grid sm:grid-cols-4 gap-3 items-end">
-            <CamposMovimiento cuentas={cuentas as any} vehiculos={vehiculos as any} />
-            <div className="sm:col-span-4"><Boton tipo="submit"><Plus size={15} /> Registrar</Boton></div>
-          </form>
-        </Panel>
-
-        {/* --------------------------------------------------- por categoría */}
-        <Panel>
-          <PanelTitulo titulo="Gastos del mes" detalle="Por categoría" />
-          {porCategoria.length === 0 ? (
-            <p className="text-[13px] text-[var(--c-tinta-tenue)] py-6 text-center">Sin gastos en el período.</p>
-          ) : (
-            <div className="space-y-2.5">
-              {porCategoria.map((c: any) => (
-                <div key={c.categoria} className="flex items-baseline justify-between gap-3">
-                  <span className="text-[12.5px] text-[var(--c-tinta-clara)] truncate">{etiquetaCat(c.categoria)}</span>
-                  <span className="text-[12.5px] tabular text-[var(--c-tinta-media)] shrink-0">{plata(c.total)}</span>
-                </div>
-              ))}
-            </div>
-          )}
-          <p className="mt-4 pt-3 border-t border-[var(--c-borde)] text-[11.5px] text-[var(--c-tinta-tenue)] leading-relaxed">
-            La compra y la preparación de unidades no cuentan como gasto del mes:
-            son costo de la unidad y pegan en el resultado cuando se vende.
-          </p>
-        </Panel>
-      </div>
+      {/* ------------------------------------------------- nuevo movimiento */}
+      <Panel className="mt-4">
+        <PanelTitulo titulo="Nuevo movimiento"
+          detalle="Si el gasto es de un auto para vender, elegí Prep. de unidades y el auto: se suma a su costo."
+          accion={<Link href="/reportes" className="text-[12.5px] text-[var(--c-enlace)] hover:underline whitespace-nowrap">
+            Ver los números del mes →</Link>} />
+        <form action={nuevoMovimiento} className="grid sm:grid-cols-4 gap-3 items-end">
+          <CamposMovimiento cuentas={cuentas as any} vehiculos={vehiculos as any} inversores={inversores as any} />
+          <div className="sm:col-span-4"><Boton tipo="submit"><Plus size={15} /> Registrar</Boton></div>
+        </form>
+      </Panel>
 
       {/* ----------------------------------------------------- movimientos */}
       <div className="flex items-center justify-between mt-6 mb-3">
@@ -196,7 +169,11 @@ export default async function Caja({ searchParams }: { searchParams: Promise<any
               <TD className="text-[var(--c-tinta-media)] text-[12.5px]">{etiquetaCat(mv.categoria)}</TD>
               <TD>
                 {mv.descripcion}
-                {mv.contraparte && <div className="text-[11.5px] text-[var(--c-tinta-tenue)]">{mv.contraparte}</div>}
+                {(mv.inversor || mv.contraparte) && (
+                  <div className="text-[11.5px] text-[var(--c-tinta-tenue)]">
+                    {[mv.inversor && `Inversor: ${mv.inversor}`, mv.contraparte].filter(Boolean).join(" · ")}
+                  </div>
+                )}
               </TD>
               <TD>
                 {mv.vehiculo_id ? (

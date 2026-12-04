@@ -69,7 +69,7 @@ export default async function NuevoVehiculo({ searchParams }: { searchParams: Pr
   }
 
   const cuentas = verCostos
-    ? await sql`SELECT id, nombre, moneda FROM caja_cuentas WHERE activa ORDER BY nombre`
+    ? await sql`SELECT id, nombre, moneda FROM caja_cuentas WHERE activa ORDER BY principal DESC, posicion, id`
     : [];
 
   return (

@@ -1,13 +1,13 @@
 "use client";
 
 import { useEffect, useRef, useState } from "react";
-import { CATEGORIAS, TIPOS_COSTO } from "@/lib/constantes";
+import { CATEGORIAS, TIPOS_COSTO, CATEGORIAS_INVERSOR } from "@/lib/constantes";
 import { Campo } from "@/components/ui";
 
 export type InicialMovimiento = {
   fecha: string; tipo: string; cuenta: string; destino: string; categoria: string;
   descripcion: string; contraparte: string; monto: string; moneda: string;
-  cotizacion: string; forma_pago: string;
+  cotizacion: string; forma_pago: string; inversor?: string;
 };
 
 /**
@@ -15,8 +15,10 @@ export type InicialMovimiento = {
  * La categoría depende del tipo: con Egreso solo se ven gastos y con Ingreso
  * solo ingresos, así un gasto no puede quedar sumando en la caja.
  */
-export default function CamposMovimiento({ cuentas, vehiculos = [], inicial }: {
+export default function CamposMovimiento({ cuentas, vehiculos = [], inversores = [], inicial }: {
   cuentas: { id: number; nombre: string }[];
+  /** A quién se le anota un aporte o un pago. */
+  inversores?: { id: number; nombre: string }[];
   /** Los autos a los que se les puede cargar una preparación. */
   vehiculos?: { id: number; marca: string; modelo: string; anio: number | null; dominio: string | null }[];
   inicial?: InicialMovimiento;
@@ -29,6 +31,7 @@ export default function CamposMovimiento({ cuentas, vehiculos = [], inicial }: {
   const categorias = CATEGORIAS.filter((c) => (c.tipo === "gasto") === (tipo === "egreso"));
   const cat = categorias.find((c) => c.valor === categoria);
   const conAutos = tipo === "egreso" && categoria === "prep_unidad";
+  const conInversor = !!cat && CATEGORIAS_INVERSOR.includes(categoria);
   const nombreAuto = (v: (typeof vehiculos)[number]) =>
     `${v.marca} ${v.modelo} ${v.anio || ""}${v.dominio ? " · " + v.dominio : ""}`;
   // Al registrar, el formulario se vacía: los autos tildados también, para
@@ -84,6 +87,19 @@ export default function CamposMovimiento({ cuentas, vehiculos = [], inicial }: {
       )}
       {cat?.ayuda && (
         <p className="sm:col-span-4 -mt-1 text-[12px] text-[var(--c-tinta-media)] leading-relaxed">{cat.ayuda}</p>
+      )}
+      {conInversor && (
+        <Campo label={tipo === "ingreso" ? "¿Qué inversor puso la plata?" : "¿A qué inversor se le paga?"} ancho="sm:col-span-2">
+          <select name="inversor" required className="campo" defaultValue={inicial?.inversor || ""}>
+            <option value="" disabled>Elegí el inversor</option>
+            {inversores.map((i) => <option key={i.id} value={i.id}>{i.nombre}</option>)}
+          </select>
+          {inversores.length === 0 && (
+            <span className="block mt-1.5 text-[12px] text-[var(--c-amarillo)]">
+              Todavía no hay inversores cargados: se agregan desde Inversores.
+            </span>
+          )}
+        </Campo>
       )}
       {conAutos && (
         <div className="sm:col-span-4 rounded-xl border border-[var(--c-borde)] p-3 space-y-3">

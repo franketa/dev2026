@@ -16,7 +16,7 @@ const NOMBRES: Record<string, string> = {
   cobranzas: "Cobranzas",
   deudas: "Deudas a pagar",
   inversores: "Inversores",
-  reportes: "Reportes",
+  reportes: "Números",
   sucursales: "Sucursales",
   usuarios: "Usuarios",
   catalogo: "Catálogo",
@@ -42,8 +42,9 @@ export default function Migas() {
   const migas = partes.map((parte, i) => {
     const href = "/" + partes.slice(0, i + 1).join("/");
     // Un segmento numérico es el id de una ficha: se muestra como "#12".
+    // El de una venta no: su número es el del boleto y el id confundiría.
     const label = /^\d+$/.test(parte)
-      ? "#" + parte
+      ? (partes[i - 1] === "ventas" ? "Venta" : "#" + parte)
       : NOMBRES[parte] || parte.charAt(0).toUpperCase() + parte.slice(1);
     return { href, label, ultima: i === partes.length - 1 };
   });

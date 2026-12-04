@@ -45,7 +45,7 @@ export default async function Venta({ params }: { params: Promise<any> }) {
     sql`SELECT * FROM venta_pagos WHERE venta_id = ${id} ORDER BY fecha, id`,
     sql`SELECT * FROM cobranzas WHERE venta_id = ${id} ORDER BY vencimiento`,
     sql`SELECT * FROM financiaciones WHERE venta_id = ${id} ORDER BY id`,
-    sql`SELECT id, nombre, moneda FROM caja_cuentas WHERE activa ORDER BY nombre`,
+    sql`SELECT id, nombre, moneda FROM caja_cuentas WHERE activa ORDER BY principal DESC, posicion, id`,
     sql`SELECT * FROM postventa WHERE venta_id = ${id}`,
     clientesParaVenta(sql),
   ]);
@@ -54,6 +54,8 @@ export default async function Venta({ params }: { params: Promise<any> }) {
   const cobrado = pagos.reduce((a: number, p: any) =>
     a + Number(p.monto) * (p.moneda === "USD" ? Number(p.cotizacion || 1) : 1), 0);
   const saldo = total - cobrado;
+  const enPermuta = pagos.filter((p: any) => p.medio === "permuta")
+    .reduce((a: number, p: any) => a + Number(p.monto), 0);
   const margen = total - Number(v.costo_total || 0);
   const e = ESTADOS_VENTA[v.estado] || { label: v.estado, tono: "gris" as const };
   const hoyIso = new Date().toISOString().slice(0, 10);
@@ -66,6 +68,10 @@ export default async function Venta({ params }: { params: Promise<any> }) {
     const r = await registrarPago(usr, Number(id), fd);
     if ("error" in r) return avisoError(r.error);
     revalidatePath(`/ventas/${id}`);
+    // Un usado que entra en parte de pago no es plata: va en el boleto, sin recibo.
+    if (String(fd.get("medio")) === "permuta") {
+      return avisoOk("Usado en parte de pago anotado. Sale en el boleto, no lleva recibo.");
+    }
     await avisoOk(r.esSena ? "Seña registrada" : "Cobro registrado");
     // Lo que sigue a cobrar es darle el recibo al cliente: se abre directo.
     redirect(`/documentos/recibo/${r.pagoId}`);
@@ -124,7 +130,7 @@ export default async function Venta({ params }: { params: Promise<any> }) {
     <>
       <Encabezado volver="/ventas"
         titulo={<span className="flex items-center gap-3 flex-wrap">
-          Venta #{v.id}<Chip tono={e.tono}>{e.label}</Chip>
+          Venta N° {v.nro_boleto ?? v.id}<Chip tono={e.tono}>{e.label}</Chip>
           {v.estado === "reserva" && v.sena_vence && (
             <Chip tono={senaVencida ? "rojo" : "amarillo"}>
               {senaVencida ? "Seña vencida el " : "Seña vence el "}{fecha(v.sena_vence)}
@@ -151,7 +157,8 @@ export default async function Venta({ params }: { params: Promise<any> }) {
         <KPI label="Total de la operación" valor={plataCorta(total)}
           detalle={Number(v.descuento) > 0 ? `${plata(v.precio)} − ${plata(v.descuento)} de descuento` : undefined} />
         <KPI label="Cobrado" valor={plataCorta(cobrado)} tono={saldo <= 0 ? "verde" : "amarillo"}
-          detalle={`${pagos.length} ${pagos.length === 1 ? "pago" : "pagos"}`} />
+          detalle={enPermuta > 0 ? `incluye ${plataCorta(enPermuta)} del usado en parte de pago`
+            : `${pagos.length} ${pagos.length === 1 ? "pago" : "pagos"}`} />
         <KPI label="Saldo" valor={plataCorta(Math.max(0, saldo))}
           tono={saldo > 0 ? "rojo" : "verde"}
           detalle={saldo > 0 ? "queda por cobrar" : "operación saldada"} />
@@ -167,7 +174,7 @@ export default async function Venta({ params }: { params: Promise<any> }) {
           <Panel padding={false}>
             <div className="p-5 pb-0">
               <PanelTitulo titulo="Formas de pago"
-                detalle="Cada renglón es plata que entró. De cada uno se imprime su recibo." />
+                detalle="De cada cobro en plata se imprime su recibo. El usado tomado en parte de pago no lleva recibo: sale en el boleto." />
             </div>
             <Tabla className="border-0 rounded-none bg-transparent">
               <thead>
@@ -181,7 +188,7 @@ export default async function Venta({ params }: { params: Promise<any> }) {
                 {pagos.map((p: any) => (
                   <tr key={p.id} className="hover:bg-[var(--c-hover)]">
                     <TD className="font-medium">
-                      {MEDIOS_PAGO[p.medio] || p.medio}
+                      {p.medio === "permuta" ? "Usado en parte de pago" : MEDIOS_PAGO[p.medio] || p.medio}
                       {p.es_sena && <span className="ml-2"><Chip tono="azul">Seña</Chip></span>}
                     </TD>
                     <TD className="text-[var(--c-tinta-media)]">{fecha(p.fecha)}</TD>
@@ -191,15 +198,25 @@ export default async function Venta({ params }: { params: Promise<any> }) {
                       {plata(Number(p.monto) * (p.moneda === "USD" ? Number(p.cotizacion || 1) : 1))}
                     </TD>
                     <TD alinear="right">
-                      {/* Botón y no link de texto: estaba, pero al final de la
-                          fila y en letra chica nadie lo encontraba. */}
-                      <a href={`/documentos/recibo/${p.id}`} target="_blank" rel="noopener noreferrer"
-                        title="Imprimir el recibo de este cobro"
-                        className="inline-flex items-center gap-1.5 rounded-md border border-[var(--c-azul-borde)]
-                          bg-[var(--c-azul-fondo)] px-2 py-1 text-[11.5px] text-[var(--c-enlace)]
-                          hover:bg-[var(--c-azul-fondo-alto)] transition-colors whitespace-nowrap">
-                        <FileText size={12} /> Recibo
-                      </a>
+                      {p.medio === "permuta" ? (
+                        // No es plata recibida: un recibo sobre el auto diría
+                        // que el cliente entregó ese dinero. Va en el boleto.
+                        <a href={`/documentos/boleto/${v.id}`} target="_blank" rel="noopener noreferrer"
+                          title="El usado figura en el boleto de compraventa"
+                          className="text-[11.5px] text-[var(--c-tinta-tenue)] hover:text-[var(--c-enlace)] whitespace-nowrap">
+                          Va en el boleto
+                        </a>
+                      ) : (
+                        // Botón y no link de texto: estaba, pero al final de la
+                        // fila y en letra chica nadie lo encontraba.
+                        <a href={`/documentos/recibo/${p.id}`} target="_blank" rel="noopener noreferrer"
+                          title="Imprimir el recibo de este cobro"
+                          className="inline-flex items-center gap-1.5 rounded-md border border-[var(--c-azul-borde)]
+                            bg-[var(--c-azul-fondo)] px-2 py-1 text-[11.5px] text-[var(--c-enlace)]
+                            hover:bg-[var(--c-azul-fondo-alto)] transition-colors whitespace-nowrap">
+                          <FileText size={12} /> Recibo
+                        </a>
+                      )}
                     </TD>
                   </tr>
                 ))}
@@ -211,7 +228,7 @@ export default async function Venta({ params }: { params: Promise<any> }) {
           {v.estado !== "cancelada" && (
             <Panel className="scroll-mt-20" id="cobrar">
               <PanelTitulo titulo="Registrar un cobro"
-                detalle="Se descuenta del saldo, entra a la cuenta que elijas y te abre el recibo para imprimir." />
+                detalle="Se descuenta del saldo, entra a la cuenta elegida y te abre el recibo para imprimir." />
               <form action={agregarPago} className="grid sm:grid-cols-3 lg:grid-cols-6 gap-3 items-end">
                 <Campo label="Medio">
                   <select name="medio" className="campo" defaultValue="efectivo">

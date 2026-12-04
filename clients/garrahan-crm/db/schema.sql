@@ -642,6 +642,28 @@ CREATE TABLE IF NOT EXISTS bot_pendientes (
 );
 CREATE INDEX IF NOT EXISTS bot_pendientes_chat_idx ON bot_pendientes(chat_id, telegram_id) WHERE estado = 'pendiente';
 
+-- ------------------------------------------------- cuenta de caja por defecto
+-- La cuenta que viene elegida al cobrar o pagar. Se cambia desde Caja →
+-- Cuentas. La primera vez queda la de efectivo en pesos: sin esto salía la
+-- primera por orden alfabético y los cobros en efectivo iban a otra cuenta.
+ALTER TABLE caja_cuentas ADD COLUMN IF NOT EXISTS principal boolean NOT NULL DEFAULT false;
+UPDATE caja_cuentas SET principal = true
+  WHERE id = (SELECT id FROM caja_cuentas
+              WHERE activa AND moneda = 'ARS'
+              ORDER BY (nombre ILIKE '%efectivo%') DESC, (tipo = 'efectivo') DESC, posicion, id LIMIT 1)
+    AND NOT EXISTS (SELECT 1 FROM caja_cuentas WHERE principal);
+
+-- ------------------------------------------------- la plata de los inversores
+-- Lo que pone un inversor y lo que se le paga pasa por la caja y queda en su
+-- cuenta con una sola carga. No es ingreso ni gasto del negocio: es plata de
+-- él, que entra y sale.
+ALTER TABLE caja_movimientos ADD COLUMN IF NOT EXISTS inversor_id int REFERENCES inversores(id);
+ALTER TABLE inversor_movimientos ADD COLUMN IF NOT EXISTS caja_movimiento_id int
+  REFERENCES caja_movimientos(id) ON DELETE CASCADE;
+-- Qué parte de la ganancia de sus autos se lleva el inversor (50 = a medias).
+-- Esa parte no es ganancia de la agencia.
+ALTER TABLE inversores ADD COLUMN IF NOT EXISTS participacion numeric(5,2) NOT NULL DEFAULT 0;
+
 -- ============================================================================
 -- Vista: costo real y margen por unidad. Una sola fuente de verdad.
 -- La compra NO es un gasto del mes: es el valor de toma de la unidad.

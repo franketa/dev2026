@@ -1,11 +1,11 @@
 import Link from "next/link";
 import { sql } from "@/lib/db";
-import { requierePermiso, veCostos } from "@/lib/auth";
+import { requierePermiso, veCostos, puede } from "@/lib/auth";
 import { plata, plataCorta, numero, porcentaje } from "@/lib/format";
-import { CATEGORIAS, CATEGORIA_RETIRO } from "@/lib/constantes";
 import { sucursalActiva } from "@/lib/sucursal";
+import { numerosDelMes, gananciaPorMes } from "@/lib/numeros";
 import {
-  Encabezado, KPI, GrillaKPI, Panel, PanelTitulo, Tabla, TH, TD, FilaVacia, Boton, Monto, Chip,
+  Encabezado, KPI, GrillaKPI, Panel, PanelTitulo, Tabla, TH, TD, Boton, Monto,
 } from "@/components/ui";
 
 export const dynamic = "force-dynamic";
@@ -13,144 +13,57 @@ export const dynamic = "force-dynamic";
 const MESES = ["Enero", "Febrero", "Marzo", "Abril", "Mayo", "Junio",
   "Julio", "Agosto", "Septiembre", "Octubre", "Noviembre", "Diciembre"];
 
-const TABS = [
-  ["resultado", "Resultado"],
-  ["comisiones", "Comisiones"],
-  ["inversores", "Inversores del mes"],
-  ["agencia", "Ingresos de la agencia"],
-  ["evolucion", "Evolución"],
-] as const;
+/** Un renglón de la cuenta: qué es y cuánto. Los que restan llevan el menos. */
+function Renglon({ label, nota, valor, resta = false, fuerte = false, chico = false }: {
+  label: string; nota?: string; valor: number; resta?: boolean; fuerte?: boolean; chico?: boolean;
+}) {
+  return (
+    <div className={`flex items-baseline justify-between gap-4
+      ${chico ? "py-1 pl-4 text-[12.5px]" : "py-2 text-[13px]"} ${fuerte ? "font-semibold" : ""}`}>
+      <span className={chico ? "text-[var(--c-tinta-media)]" : "text-[var(--c-tinta-clara)]"}>
+        {label}
+        {nota && <span className="block text-[11.5px] font-normal text-[var(--c-tinta-tenue)]">{nota}</span>}
+      </span>
+      <span className={`tabular shrink-0 ${chico ? "text-[var(--c-tinta-media)]"
+        : resta ? "text-[var(--c-rojo-alto)]" : "text-[var(--c-verde)]"}`}>
+        {resta && valor !== 0 ? "− " : ""}{plata(Math.abs(valor))}
+      </span>
+    </div>
+  );
+}
 
-export default async function Reportes({ searchParams }: { searchParams: Promise<any> }) {
+/**
+ * Los números del mes: la única pantalla que dice si se ganó o no.
+ * La cuenta vive en lib/numeros.ts; acá solo se muestra.
+ */
+export default async function Numeros({ searchParams }: { searchParams: Promise<any> }) {
   const u = await requierePermiso("reportes");
   if (!veCostos(u)) {
     return <Panel><p className="text-[13px] text-[var(--c-tinta-media)] py-8 text-center">
-      Tu perfil no tiene acceso a los reportes.</p></Panel>;
+      Tu perfil no tiene acceso a los números.</p></Panel>;
   }
   const p = await searchParams;
   const hoy = new Date();
-  const mes = Number(p.mes || hoy.getMonth() + 1);
-  const anio = Number(p.anio || hoy.getFullYear());
-  const tab = p.tab || "resultado";
-  const meses = Number(p.meses || 6);
+  const mes = Math.min(12, Math.max(1, Number(p.mes) || hoy.getMonth() + 1));
+  const anio = Number(p.anio) || hoy.getFullYear();
+  const esteMes = mes === hoy.getMonth() + 1 && anio === hoy.getFullYear();
 
-  // La sucursal del menú alcanza al reporte, salvo que se pida otra acá.
-  const global = await sucursalActiva();
-  const suc = p.sucursal ? Number(p.sucursal) : global;
-  const porSuc = suc ? sql`AND v.sucursal_id = ${suc}` : sql``;
-  // Los gastos de estructura no se filtran por sucursal: las cuentas de caja
-  // son de la agencia (Efectivo, Cuenta Lolo, Mercado Pago), no de cada local.
-
-  const [ventasMes, gastos, comisiones, evolucion, presupuesto, sucursales, inversoresMes, [retirosMes]] =
-    await Promise.all([
-      // Una unidad propia deja margen. Una en consignación deja comisión,
-      // porque el auto nunca fue de la agencia. Sumarlas juntas miente.
-      sql`SELECT
-            count(*)::int AS unidades,
-            count(*) FILTER (WHERE x.propiedad = 'propia')::int       AS u_propias,
-            count(*) FILTER (WHERE x.propiedad = 'inversor')::int     AS u_inversor,
-            count(*) FILTER (WHERE x.propiedad = 'consignacion')::int AS u_consig,
-            COALESCE(SUM(v.precio - v.descuento),0) AS facturado,
-            COALESCE(SUM(v.precio - v.descuento - x.costo_total)
-                     FILTER (WHERE x.propiedad = 'propia'),0)         AS margen_propio,
-            COALESCE(SUM(v.precio - v.descuento - x.costo_total)
-                     FILTER (WHERE x.propiedad = 'inversor'),0)       AS margen_inversor,
-            COALESCE(SUM(v.precio - v.descuento - x.costo_total)
-                     FILTER (WHERE x.propiedad = 'consignacion'),0)   AS comision_agencia,
-            COALESCE(SUM(v.comision),0) AS comisiones
-          FROM ventas v JOIN v_vehiculos x ON x.id = v.vehiculo_id
-          WHERE v.estado = 'completada'
-            AND extract(month FROM v.fecha) = ${mes}
-            AND extract(year FROM v.fecha) = ${anio} ${porSuc}`,
-
-      // Gastos de estructura: todo menos compra y preparación de unidades
-      // y lo que retiran los dueños, que va aparte.
-      sql`SELECT m.categoria, COALESCE(SUM(m.equivalente_ars),0) AS total
-          FROM caja_movimientos m
-          WHERE m.tipo = 'egreso'
-            AND extract(month FROM m.fecha) = ${mes}
-            AND extract(year FROM m.fecha) = ${anio}
-            AND (m.categoria IS NULL OR m.categoria NOT IN ('compra_unidad','prep_unidad',${CATEGORIA_RETIRO}))
-          GROUP BY m.categoria ORDER BY total DESC`,
-
-      sql`SELECT COALESCE(us.nombre,'Sin asignar') AS vendedor, count(*)::int AS unidades,
-                 COALESCE(SUM(v.precio - v.descuento),0) AS facturado,
-                 COALESCE(SUM(v.comision),0) AS comision,
-                 COALESCE(SUM(v.precio - v.descuento - x.costo_total),0) AS margen
-          FROM ventas v JOIN v_vehiculos x ON x.id = v.vehiculo_id
-          LEFT JOIN usuarios us ON us.id = v.vendedor_id
-          WHERE v.estado = 'completada' AND extract(year FROM v.fecha) = ${anio} ${porSuc}
-          GROUP BY us.nombre ORDER BY margen DESC`,
-
-      sql`SELECT to_char(v.fecha, 'YYYY-MM') AS periodo,
-                 count(*)::int AS unidades,
-                 COALESCE(SUM(v.precio - v.descuento - x.costo_total),0) AS margen
-          FROM ventas v JOIN v_vehiculos x ON x.id = v.vehiculo_id
-          WHERE v.estado = 'completada'
-            AND v.fecha >= (date_trunc('month', current_date) - (${meses - 1} || ' months')::interval)
-            ${porSuc}
-          GROUP BY 1 ORDER BY 1`,
-
-      sql`SELECT categoria, tipo, monto FROM presupuestos WHERE anio = ${anio} AND mes = ${mes}`,
-
-      sql`SELECT id, nombre FROM sucursales WHERE activa ORDER BY nombre`,
-
-      // Rendición del mes por inversor: qué se vendió de cada uno y qué dejó.
-      sql`SELECT i.id, i.nombre,
-                 count(v.id)::int AS unidades,
-                 COALESCE(SUM(v.precio - v.descuento),0) AS facturado,
-                 COALESCE(SUM(x.costo_total),0) AS costo,
-                 COALESCE(SUM(v.precio - v.descuento - x.costo_total),0) AS resultado,
-                 (SELECT count(*) FROM v_vehiculos w
-                  WHERE w.inversor_id = i.id AND w.estado NOT IN ('vendido','baja','promocion'))::int AS en_stock,
-                 (SELECT COALESCE(SUM(w.capital),0) FROM v_vehiculos w
-                  WHERE w.inversor_id = i.id AND w.estado NOT IN ('vendido','baja','promocion')) AS capital_parado
-          FROM inversores i
-          LEFT JOIN v_vehiculos x ON x.inversor_id = i.id
-          LEFT JOIN ventas v ON v.vehiculo_id = x.id AND v.estado = 'completada'
-               AND extract(month FROM v.fecha) = ${mes}
-               AND extract(year FROM v.fecha) = ${anio}
-          WHERE i.activo
-          GROUP BY i.id, i.nombre ORDER BY resultado DESC`,
-
-      sql`SELECT COALESCE(SUM(equivalente_ars),0) AS total
-          FROM caja_movimientos
-          WHERE tipo = 'egreso' AND categoria = ${CATEGORIA_RETIRO}
-            AND extract(month FROM fecha) = ${mes}
-            AND extract(year FROM fecha) = ${anio}`,
-    ]);
-
-  const vm: any = ventasMes[0] || {};
-  const totalGastos = gastos.reduce((a: number, g: any) => a + Number(g.total), 0);
-  const garantias = Number(gastos.find((g: any) => g.categoria === "garantia_postventa")?.total || 0);
-  const otrosGastos = totalGastos - garantias;
-
-  const margenPropio = Number(vm.margen_propio || 0);
-  const margenInversor = Number(vm.margen_inversor || 0);
-  const comisionAgencia = Number(vm.comision_agencia || 0);
-  const ingresos = margenPropio + margenInversor + comisionAgencia;
-  const egresos = totalGastos + Number(vm.comisiones || 0);
-  const resultado = ingresos - egresos;
-
-  const maxEvo = Math.max(1, ...evolucion.map((e: any) => Math.abs(Number(e.margen))));
-  const etiquetaCat = (c: string) => CATEGORIAS.find((x) => x.valor === c)?.label || c || "Sin categoría";
-
-  const link = (o: any) => {
-    const s = new URLSearchParams({
-      tab, mes: String(mes), anio: String(anio), meses: String(meses),
-      ...(p.sucursal ? { sucursal: String(p.sucursal) } : {}), ...o,
-    });
-    return `/reportes?${s.toString()}`;
-  };
-
-  const nombreMes = (periodo: string) => {
-    const [a, m] = periodo.split("-");
-    return `${MESES[Number(m) - 1]?.slice(0, 3)} ${a.slice(2)}`;
-  };
+  // La sucursal elegida en el menú alcanza a las ventas. La caja es de toda la agencia.
+  const suc = await sucursalActiva();
+  const [n, porMes, [sucursal]] = await Promise.all([
+    numerosDelMes(mes, anio, suc),
+    gananciaPorMes(mes, anio, suc),
+    suc ? sql`SELECT nombre FROM sucursales WHERE id = ${suc}` : Promise.resolve([null] as any[]),
+  ]);
+  const g = n.ganancia, pl = n.plata, v = n.ventas;
+  const periodo = `${MESES[mes - 1]} ${anio}`;
+  const maxMes = Math.max(1, ...porMes.map((m) => Math.abs(m.ganancia)));
+  const conInversores = n.inversores.filter((i) => i.unidades > 0 || i.enStock > 0 || i.pagado > 0);
+  const varios = [v.propias, v.deInversores, v.consignacion].filter((x) => x > 0).length > 1 || g.parteInversores !== 0;
 
   return (
     <>
-      <Encabezado titulo="Reportes" detalle="Cómo se compone el resultado del negocio."
+      <Encabezado titulo="Números" detalle="Cuánto ganó la agencia en el mes y qué pasó con la plata. Un solo lugar."
         acciones={
           <a href={`/api/exportar/reporte?mes=${mes}&anio=${anio}${suc ? "&sucursal=" + suc : ""}`} download
             className="inline-flex items-center justify-center gap-2 rounded-lg px-3.5 py-2
@@ -160,294 +73,229 @@ export default async function Reportes({ searchParams }: { searchParams: Promise
           </a>
         } />
 
-      {/* ------------------------------------------------------------- tabs */}
-      <div className="flex flex-wrap gap-1 mb-4 border-b border-[var(--c-borde)]">
-        {TABS.map(([v, l]) => (
-          <Link key={v} href={link({ tab: v })}
-            className={`px-3.5 py-2.5 text-[13px] font-medium border-b-2 -mb-px transition-colors
-              ${tab === v ? "border-[var(--c-primario)] text-[var(--c-tinta)]" : "border-transparent text-[var(--c-tinta-media)] hover:text-[var(--c-tinta-clara)]"}`}>
-            {l}
-          </Link>
-        ))}
-      </div>
-
       {/* ---------------------------------------------------------- período */}
-      <form action="/reportes" className="flex flex-wrap gap-2 mb-5">
-        <input type="hidden" name="tab" value={tab} />
-        <select name="mes" defaultValue={mes} className="campo w-auto">
+      <form action="/reportes" className="flex flex-wrap items-center gap-2 mb-5">
+        <select name="mes" defaultValue={mes} className="campo w-auto" aria-label="Mes">
           {MESES.map((m, i) => <option key={i} value={i + 1}>{m}</option>)}
         </select>
-        <select name="anio" defaultValue={anio} className="campo w-auto">
-          {[anio + 1, anio, anio - 1, anio - 2].map((a) => <option key={a} value={a}>{a}</option>)}
+        <select name="anio" defaultValue={anio} className="campo w-auto" aria-label="Año">
+          {[hoy.getFullYear() + 1, hoy.getFullYear(), hoy.getFullYear() - 1, hoy.getFullYear() - 2]
+            .map((a) => <option key={a} value={a}>{a}</option>)}
         </select>
-        <select name="sucursal" defaultValue={p.sucursal || ""} className="campo w-auto min-w-[160px]">
-          <option value="">Todas las sucursales</option>
-          {sucursales.map((s: any) => <option key={s.id} value={s.id}>{s.nombre}</option>)}
-        </select>
-        {tab === "evolucion" && (
-          <select name="meses" defaultValue={meses} className="campo w-auto">
-            {[3, 6, 12, 24].map((n) => <option key={n} value={n}>Últimos {n} meses</option>)}
-          </select>
+        <Boton tipo="submit" variante="suave">Ver mes</Boton>
+        {sucursal && (
+          <span className="text-[12px] text-[var(--c-tinta-tenue)]">
+            Ventas de {sucursal.nombre}. Los gastos y la caja son de toda la agencia.
+          </span>
         )}
-        <Boton tipo="submit" variante="suave">Ver período</Boton>
       </form>
 
-      {/* -------------------------------------------------------- resultado */}
-      {tab === "resultado" && (
-        <>
-          <GrillaKPI>
-            <KPI label="Ingresos del período" valor={plataCorta(ingresos)} tono="verde"
-                 detalle="margen + comisiones" />
-            <KPI label="Egresos" valor={plataCorta(egresos)} tono="rojo" />
-            <KPI label="Resultado neto" valor={<Monto valor={resultado} signo />} />
-            <KPI label="Unidades vendidas" valor={numero(vm.unidades)}
-                 detalle={[
-                   `${numero(vm.u_propias)} propias`,
-                   Number(vm.u_inversor) > 0 ? `${numero(vm.u_inversor)} de inversores` : null,
-                   Number(vm.u_consig) > 0 ? `${numero(vm.u_consig)} en consignación` : null,
-                 ].filter(Boolean).join(" · ")} />
-          </GrillaKPI>
+      <GrillaKPI cols={3}>
+        <KPI label={esteMes ? "Ganancia del mes" : `Ganancia de ${MESES[mes - 1].toLowerCase()}`}
+             valor={<Monto valor={g.total} signo />}
+             tono={g.total > 0 ? "verde" : g.total < 0 ? "rojo" : undefined}
+             detalle="lo que dejaron los autos menos los gastos" />
+        <KPI label="Autos vendidos" valor={numero(v.unidades)} href="/ventas?estado=completada"
+             detalle={v.unidades > 0 ? `${plataCorta(v.facturado)} en ventas` : "sin ventas cerradas"} />
+        <KPI label="Plata en caja hoy" valor={plataCorta(pl.hoyArs)} href={puede(u, "caja") ? "/caja" : undefined}
+             detalle={pl.hoyUsd !== 0 ? `más ${plata(pl.hoyUsd, "USD")}` : "en pesos"} />
+      </GrillaKPI>
 
-          <div className="grid lg:grid-cols-2 gap-4 mt-4">
-            <Panel>
-              <PanelTitulo titulo="Cómo se compone" detalle={`${MESES[mes - 1]} ${anio}`} />
-              <div className="space-y-0.5 text-[13px]">
-                <div className="flex justify-between py-2">
-                  <span className="text-[var(--c-tinta-clara)]">Margen de unidades propias</span>
-                  <span className="tabular text-[var(--c-verde)]">{plata(margenPropio)}</span>
-                </div>
-                {margenInversor !== 0 && (
-                  <div className="flex justify-between py-2">
-                    <span className="text-[var(--c-tinta-clara)]">Margen de unidades de inversores</span>
-                    <span className="tabular text-[var(--c-verde)]">{plata(margenInversor)}</span>
-                  </div>
-                )}
-                <div className="flex justify-between py-2">
-                  <span className="text-[var(--c-tinta-clara)]">Comisiones de agencia
-                    <span className="text-[11px] text-[var(--c-tinta-tenue)] ml-1.5">unidades en consignación</span>
-                  </span>
-                  <span className="tabular text-[var(--c-verde)]">{plata(comisionAgencia)}</span>
-                </div>
-                <div className="flex justify-between py-2 border-t border-[var(--c-borde)] font-semibold">
-                  <span>Ingresos</span>
-                  <span className="tabular text-[var(--c-verde)]">{plata(ingresos)}</span>
-                </div>
-
-                <div className="flex justify-between py-2 pt-4">
-                  <span className="text-[var(--c-tinta-clara)]">Comisiones a vendedores</span>
-                  <span className="tabular text-[var(--c-rojo-alto)]">− {plata(vm.comisiones)}</span>
-                </div>
-                <div className="flex justify-between py-2">
-                  <span className="text-[var(--c-tinta-clara)]">Garantías post-venta</span>
-                  <span className="tabular text-[var(--c-rojo-alto)]">− {plata(garantias)}</span>
-                </div>
-                <div className="flex justify-between py-2">
-                  <span className="text-[var(--c-tinta-clara)]">Gastos de estructura</span>
-                  <span className="tabular text-[var(--c-rojo-alto)]">− {plata(otrosGastos)}</span>
-                </div>
-                <div className="flex justify-between py-2 border-t border-[var(--c-borde)] font-semibold">
-                  <span>Egresos</span>
-                  <span className="tabular text-[var(--c-rojo-alto)]">− {plata(egresos)}</span>
-                </div>
-
-                <div className="flex justify-between py-3 mt-2 border-t-2 border-[var(--c-borde)] text-[15px] font-semibold">
-                  <span>Resultado neto</span>
-                  <Monto valor={resultado} signo />
-                </div>
-                {Number(retirosMes.total) > 0 && (
-                  <div className="flex justify-between py-2 text-[var(--c-tinta-media)]">
-                    <span>Retiros de los dueños <span className="text-[var(--c-tinta-tenue)]">(no son gasto)</span></span>
-                    <span className="tabular">{plata(retirosMes.total)}</span>
-                  </div>
-                )}
-              </div>
-
-              <p className="mt-4 pt-3 border-t border-[var(--c-borde)] text-[11.5px] text-[var(--c-tinta-tenue)] leading-relaxed">
-                La compra de unidades no figura acá: no es un gasto del mes sino el costo de la
-                unidad, y pega en el resultado recién cuando se vende. Una unidad en consignación
-                nunca fue de la agencia, así que lo que deja es comisión y no margen.
-                Para ver la plata que entró y salió, mirá la caja.
-              </p>
-            </Panel>
-
-            <Panel>
-              <PanelTitulo titulo="Gastos por categoría"
-                detalle={suc
-                  ? "De toda la agencia: las cuentas de caja no son por sucursal"
-                  : "Sin contar compra ni preparación de unidades ni retiros de los dueños"} />
-              {gastos.length === 0 ? (
-                <p className="text-[13px] text-[var(--c-tinta-tenue)] py-8 text-center">Sin gastos cargados en el período.</p>
-              ) : (
-                <div className="space-y-2.5">
-                  {gastos.map((g: any) => {
-                    const pres = presupuesto.find((x: any) => x.categoria === g.categoria);
-                    const desvio = pres ? Number(g.total) - Number(pres.monto) : null;
-                    return (
-                      <div key={g.categoria || "sin"} className="flex items-baseline justify-between gap-3">
-                        <span className="text-[12.5px] text-[var(--c-tinta-clara)]">{etiquetaCat(g.categoria)}</span>
-                        <span className="flex items-baseline gap-2 shrink-0">
-                          {desvio !== null && (
-                            <span className={`text-[11px] ${desvio > 0 ? "text-[var(--c-rojo-alto)]" : "text-[var(--c-verde)]"}`}>
-                              {desvio > 0 ? "+" : ""}{plataCorta(desvio)}
-                            </span>
-                          )}
-                          <span className="text-[12.5px] tabular text-[var(--c-tinta-media)]">{plata(g.total)}</span>
-                        </span>
-                      </div>
-                    );
-                  })}
-                  <div className="flex justify-between pt-3 mt-1 border-t border-[var(--c-borde)] font-semibold text-[13px]">
-                    <span>Total</span>
-                    <span className="tabular">{plata(totalGastos)}</span>
-                  </div>
+      <div className="grid lg:grid-cols-2 gap-4 mt-4">
+        {/* ------------------------------------------------------ la ganancia */}
+        <Panel>
+          <PanelTitulo titulo="¿Cuánto ganamos?" detalle={periodo} />
+          <div className="divide-y divide-[var(--c-borde-suave)]">
+            <div>
+              <Renglon label="Lo que dejaron los autos vendidos" valor={g.autos}
+                nota={`${numero(v.unidades)} ${v.unidades === 1 ? "auto" : "autos"}: precio de venta menos lo que costó cada uno`} />
+              {varios && (
+                <div className="pb-2">
+                  {v.propias > 0 && <Renglon chico label={`${numero(v.propias)} de la agencia`} valor={g.propias} />}
+                  {v.deInversores > 0 && <Renglon chico label={`${numero(v.deInversores)} de inversores`} valor={g.deInversores} />}
+                  {v.consignacion > 0 && <Renglon chico label={`${numero(v.consignacion)} en consignación (comisión)`} valor={g.consignacion} />}
+                  {g.parteInversores !== 0 && <Renglon chico resta label="Parte que es de los inversores" valor={g.parteInversores} />}
                 </div>
               )}
-            </Panel>
+            </div>
+            {g.otrosIngresos !== 0 && (
+              <Renglon label="Otros ingresos" nota="Taller a terceros y otros cobros" valor={g.otrosIngresos} />
+            )}
+            <Renglon resta label="Gastos del negocio" nota="Sueldos, alquiler, publicidad, impuestos…" valor={g.gastos} />
+            {g.comisiones !== 0 && <Renglon resta label="Comisiones a vendedores" valor={g.comisiones} />}
           </div>
-        </>
-      )}
+          <div className="flex items-baseline justify-between gap-4 pt-3 mt-1 border-t-2 border-[var(--c-borde)] text-[15px] font-semibold">
+            <span>Ganancia del mes</span>
+            <Monto valor={g.total} signo />
+          </div>
+          <p className="mt-4 pt-3 border-t border-[var(--c-borde)] text-[11.5px] text-[var(--c-tinta-tenue)] leading-relaxed">
+            Comprar o preparar un auto no es un gasto del mes: es lo que costó ese auto y se descuenta
+            el día que se vende. Lo que se le paga a un inversor y lo que retiran los dueños tampoco es gasto.
+          </p>
+        </Panel>
 
-      {/* -------------------------------------------------------- comisiones */}
-      {tab === "comisiones" && (
-        <Tabla>
-          <thead>
-            <tr>
-              <TH>Vendedor</TH><TH alinear="right">Unidades</TH><TH alinear="right">Facturado</TH>
-              <TH alinear="right">Margen generado</TH><TH alinear="right">Comisión</TH>
-            </tr>
-          </thead>
-          <tbody>
-            {comisiones.length === 0 && <FilaVacia cols={5} mensaje={`Sin ventas cerradas en ${anio}.`} />}
-            {comisiones.map((c: any) => (
-              <tr key={c.vendedor} className="hover:bg-[var(--c-hover)]">
-                <TD className="font-medium">{c.vendedor}</TD>
-                <TD alinear="right">{numero(c.unidades)}</TD>
-                <TD alinear="right" className="text-[var(--c-tinta-media)]">{plata(c.facturado)}</TD>
-                <TD alinear="right" className="text-[var(--c-verde)]">{plata(c.margen)}</TD>
-                <TD alinear="right">{plata(c.comision)}</TD>
-              </tr>
+        {/* --------------------------------------------------------- la plata */}
+        <Panel>
+          <PanelTitulo titulo="¿Qué pasó con la plata?" detalle={`Lo que entró y salió de la caja en ${periodo.toLowerCase()}`} />
+          <div className="divide-y divide-[var(--c-borde-suave)]">
+            <div>
+              <Renglon label="Entró a la caja" valor={pl.entro} />
+              <div className="pb-2">
+                {pl.cobros !== 0 && <Renglon chico label="Cobros de ventas y señas" valor={pl.cobros} />}
+                {pl.aportes !== 0 && <Renglon chico label="Plata que pusieron inversores" valor={pl.aportes} />}
+                {pl.otrosIngresos !== 0 && <Renglon chico label="Otros ingresos" valor={pl.otrosIngresos} />}
+              </div>
+            </div>
+            <div>
+              <Renglon resta label="Salió de la caja" valor={pl.salio} />
+              <div className="pb-2">
+                {pl.gastos !== 0 && <Renglon chico label="Gastos del negocio" valor={pl.gastos} />}
+                {pl.autos !== 0 && <Renglon chico label="Compra y preparación de autos" valor={pl.autos} />}
+                {pl.inversores !== 0 && <Renglon chico label="Pagos a inversores" valor={pl.inversores} />}
+                {pl.retiros !== 0 && <Renglon chico label="Retiros de los dueños" valor={pl.retiros} />}
+              </div>
+            </div>
+          </div>
+          <div className="flex items-baseline justify-between gap-4 pt-3 mt-1 border-t-2 border-[var(--c-borde)] text-[15px] font-semibold">
+            <span>{pl.diferencia >= 0 ? "Quedó más plata en la caja" : "Quedó menos plata en la caja"}</span>
+            <Monto valor={pl.diferencia} signo />
+          </div>
+          <p className="mt-4 pt-3 border-t border-[var(--c-borde)] text-[11.5px] text-[var(--c-tinta-tenue)] leading-relaxed">
+            Que haya salido más plata de la que entró no quiere decir que se perdió: puede haberse usado
+            para comprar autos, pagarle a un inversor o que la hayan retirado los dueños. Si se ganó o no
+            lo dice la cuenta de al lado. Los dólares van convertidos a pesos con la cotización de cada movimiento.
+          </p>
+        </Panel>
+      </div>
+
+      <div className="grid lg:grid-cols-2 gap-4 mt-4">
+        {/* ----------------------------------------------------------- gastos */}
+        <Panel>
+          <PanelTitulo titulo="En qué se gastó" detalle={`Gastos del negocio de ${periodo.toLowerCase()}`}
+            accion={puede(u, "caja")
+              ? <Link href="/caja" className="text-[12.5px] text-[var(--c-enlace)] hover:underline whitespace-nowrap">Ver la caja →</Link>
+              : undefined} />
+          {n.gastosPorCategoria.length === 0 ? (
+            <p className="text-[13px] text-[var(--c-tinta-tenue)] py-8 text-center">Sin gastos cargados en el mes.</p>
+          ) : (
+            <div className="space-y-2.5">
+              {n.gastosPorCategoria.map((c) => (
+                <div key={c.categoria || "sin"}>
+                  <div className="flex items-baseline justify-between gap-3 mb-1">
+                    <span className="text-[12.5px] text-[var(--c-tinta-clara)]">{c.label}</span>
+                    <span className="text-[12.5px] tabular text-[var(--c-tinta-media)] shrink-0">
+                      {plata(c.total)}
+                      <span className="text-[11px] text-[var(--c-tinta-tenue)] ml-2">
+                        {porcentaje(g.gastos > 0 ? (c.total / g.gastos) * 100 : 0, 0)}
+                      </span>
+                    </span>
+                  </div>
+                  <div className="h-1 rounded-full bg-[var(--c-borde)] overflow-hidden">
+                    <div className="h-full rounded-full bg-[var(--c-rojo)]"
+                      style={{ width: `${g.gastos > 0 ? Math.max(0, (c.total / g.gastos) * 100) : 0}%` }} />
+                  </div>
+                </div>
+              ))}
+              <div className="flex justify-between pt-3 mt-1 border-t border-[var(--c-borde)] font-semibold text-[13px]">
+                <span>Total</span>
+                <span className="tabular">{plata(g.gastos)}</span>
+              </div>
+            </div>
+          )}
+        </Panel>
+
+        {/* -------------------------------------------------------- mes a mes */}
+        <Panel>
+          <PanelTitulo titulo="Ganancia mes a mes" detalle="Los últimos 6 meses, con la misma cuenta" />
+          <div className="flex items-end gap-2 h-[210px] pt-4 overflow-x-auto">
+            {porMes.map((m) => (
+              <Link key={m.periodo} href={`/reportes?mes=${m.mes}&anio=${m.anio}`}
+                className="flex-1 min-w-[46px] h-full flex flex-col items-center justify-end gap-1.5 group">
+                <span className={`text-[11px] tabular ${m.ganancia < 0 ? "text-[var(--c-rojo-alto)]" : "text-[var(--c-tinta-media)]"}`}>
+                  {plataCorta(m.ganancia)}
+                </span>
+                <div className={`w-full rounded-t-md min-h-[3px] group-hover:opacity-80
+                  ${m.ganancia >= 0 ? "bg-[var(--c-verde)]" : "bg-[var(--c-rojo)]"}
+                  ${m.mes === mes && m.anio === anio ? "" : "opacity-50"}`}
+                  style={{ height: `${(Math.abs(m.ganancia) / maxMes) * 62}%` }} />
+                <span className="text-[10.5px] text-[var(--c-tinta-tenue)] whitespace-nowrap">
+                  {MESES[m.mes - 1].slice(0, 3)} {String(m.anio).slice(2)}
+                </span>
+                <span className="text-[10.5px] text-[var(--c-tinta-apagada)]">
+                  {m.unidades} {m.unidades === 1 ? "auto" : "autos"}
+                </span>
+              </Link>
             ))}
-          </tbody>
-        </Tabla>
+          </div>
+        </Panel>
+      </div>
+
+      {/* ----------------------------------------------------- por vendedor */}
+      {n.vendedores.length > 0 && (
+        <div className="mt-6">
+          <h2 className="text-[15px] font-semibold mb-3">Por vendedor</h2>
+          <Tabla>
+            <thead>
+              <tr>
+                <TH>Vendedor</TH><TH alinear="right">Autos</TH><TH alinear="right">Vendió por</TH>
+                <TH alinear="right">Dejaron</TH><TH alinear="right">Su comisión</TH>
+              </tr>
+            </thead>
+            <tbody>
+              {n.vendedores.map((c) => (
+                <tr key={c.vendedor} className="hover:bg-[var(--c-hover)]">
+                  <TD className="font-medium">{c.vendedor}</TD>
+                  <TD alinear="right">{numero(c.unidades)}</TD>
+                  <TD alinear="right" className="text-[var(--c-tinta-media)]">{plata(c.facturado)}</TD>
+                  <TD alinear="right"><Monto valor={c.margen} signo /></TD>
+                  <TD alinear="right">{plata(c.comision)}</TD>
+                </tr>
+              ))}
+            </tbody>
+          </Tabla>
+        </div>
       )}
 
-      {/* -------------------------------------------------------- inversores */}
-      {tab === "inversores" && (
-        <>
-          <p className="text-[12.5px] text-[var(--c-tinta-tenue)] mb-3 max-w-2xl leading-relaxed">
-            Lo que le corresponde a cada inversor por lo vendido en {MESES[mes - 1]} de {anio},
-            y cuánto capital suyo sigue parado en el playón.
+      {/* ----------------------------------------------------- por inversor */}
+      {conInversores.length > 0 && (
+        <div className="mt-6">
+          <h2 className="text-[15px] font-semibold mb-1">Por inversor</h2>
+          <p className="text-[12.5px] text-[var(--c-tinta-tenue)] mb-3 max-w-3xl leading-relaxed">
+            Lo que dejaron sus autos vendidos en el mes, cuánto de eso es suyo y cuánto se le pagó.
           </p>
           <Tabla>
             <thead>
               <tr>
                 <TH>Inversor</TH>
-                <TH alinear="right">Vendidas en el mes</TH>
-                <TH alinear="right">Facturado</TH>
-                <TH alinear="right">Costo de las unidades</TH>
-                <TH alinear="right">Resultado</TH>
+                <TH alinear="right">Vendidos en el mes</TH>
+                <TH alinear="right">Dejaron</TH>
+                <TH alinear="right">Su parte</TH>
+                <TH alinear="right">Se le pagó en el mes</TH>
                 <TH alinear="right">En stock</TH>
                 <TH alinear="right">Capital parado</TH>
               </tr>
             </thead>
             <tbody>
-              {inversoresMes.length === 0 && <FilaVacia cols={7} mensaje="No hay inversores cargados." />}
-              {inversoresMes.map((i: any) => (
+              {conInversores.map((i) => (
                 <tr key={i.id} className="hover:bg-[var(--c-hover)]">
                   <TD className="font-medium">
                     <Link href="/inversores" className="hover:text-[var(--c-primario)]">{i.nombre}</Link>
                   </TD>
                   <TD alinear="right">{numero(i.unidades)}</TD>
-                  <TD alinear="right" className="text-[var(--c-tinta-media)]">{plata(i.facturado)}</TD>
-                  <TD alinear="right" className="text-[var(--c-tinta-media)]">{plata(i.costo)}</TD>
-                  <TD alinear="right"><Monto valor={Number(i.resultado)} signo /></TD>
-                  <TD alinear="right">{numero(i.en_stock)}</TD>
-                  <TD alinear="right" className="text-[var(--c-tinta-media)]">{plata(i.capital_parado)}</TD>
+                  <TD alinear="right"><Monto valor={i.dejaron} signo /></TD>
+                  <TD alinear="right">
+                    {i.participacion > 0 ? (
+                      <>{plata(i.suParte)} <span className="text-[11px] text-[var(--c-tinta-tenue)]">({porcentaje(i.participacion, 0)})</span></>
+                    ) : <span className="text-[var(--c-tinta-tenue)]" title="No tiene cargada su parte de la ganancia">—</span>}
+                  </TD>
+                  <TD alinear="right" className="text-[var(--c-tinta-media)]">{plata(i.pagado)}</TD>
+                  <TD alinear="right">{numero(i.enStock)}</TD>
+                  <TD alinear="right" className="text-[var(--c-tinta-media)]">{plata(i.capitalParado)}</TD>
                 </tr>
               ))}
             </tbody>
           </Tabla>
-        </>
-      )}
-
-      {/* ----------------------------------------------------------- agencia */}
-      {tab === "agencia" && (
-        <>
-          <GrillaKPI cols={3}>
-            <KPI label="Margen propio" valor={plataCorta(margenPropio)} tono="verde"
-                 detalle={`${numero(vm.u_propias)} unidades de la agencia`} />
-            <KPI label="Comisiones de agencia" valor={plataCorta(comisionAgencia)} tono="celeste"
-                 detalle={`${numero(vm.u_consig)} en consignación`} />
-            <KPI label="Sobre unidades de inversores" valor={plataCorta(margenInversor)} tono="violeta"
-                 detalle={`${numero(vm.u_inversor)} unidades`} />
-          </GrillaKPI>
-
-          <Panel className="mt-4">
-            <PanelTitulo titulo="De dónde sale la plata que gana la agencia"
-              detalle={`${MESES[mes - 1]} ${anio}`} />
-            {ingresos === 0 ? (
-              <p className="text-[13px] text-[var(--c-tinta-tenue)] py-8 text-center">
-                Sin ventas cerradas en el período.
-              </p>
-            ) : (
-              <div className="space-y-3">
-                {[
-                  ["Unidades propias", margenPropio, "var(--c-verde)", "Autos comprados por la agencia. Lo que dejan es margen."],
-                  ["Unidades de inversores", margenInversor, "var(--c-violeta)", "Comprados con plata de un tercero, que después se rinde."],
-                  ["Consignación", comisionAgencia, "var(--c-celeste)", "El auto nunca fue de la agencia: lo que queda es comisión."],
-                ].map(([label, valor, color, nota]: any) => (
-                  <div key={label}>
-                    <div className="flex items-baseline justify-between gap-3 mb-1">
-                      <span className="text-[13px] text-[var(--c-tinta-clara)]">{label}</span>
-                      <span className="text-[13px] tabular">
-                        {plata(valor)}
-                        <span className="text-[11.5px] text-[var(--c-tinta-tenue)] ml-2">
-                          {porcentaje(ingresos !== 0 ? (valor / ingresos) * 100 : 0)}
-                        </span>
-                      </span>
-                    </div>
-                    <div className="h-1.5 rounded-full bg-[var(--c-borde)] overflow-hidden">
-                      <div className="h-full rounded-full"
-                        style={{
-                          width: `${ingresos !== 0 ? Math.max(0, (valor / ingresos) * 100) : 0}%`,
-                          background: color,
-                        }} />
-                    </div>
-                    <p className="text-[11px] text-[var(--c-tinta-tenue)] mt-1">{nota}</p>
-                  </div>
-                ))}
-                <div className="flex justify-between pt-3 mt-1 border-t border-[var(--c-borde)] font-semibold text-[13px]">
-                  <span>Total de ingresos</span>
-                  <span className="tabular text-[var(--c-verde)]">{plata(ingresos)}</span>
-                </div>
-              </div>
-            )}
-          </Panel>
-        </>
-      )}
-
-      {/* --------------------------------------------------------- evolución */}
-      {tab === "evolucion" && (
-        <Panel>
-          <PanelTitulo titulo={`Margen por mes — últimos ${meses} meses`}
-            detalle="Solo unidades vendidas" />
-          {evolucion.length === 0 ? (
-            <p className="text-[13px] text-[var(--c-tinta-tenue)] py-10 text-center">Sin ventas en el período.</p>
-          ) : (
-            <div className="flex items-end gap-2 h-[240px] pt-4 overflow-x-auto">
-              {evolucion.map((e: any) => (
-                <div key={e.periodo} className="flex-1 min-w-[42px] flex flex-col items-center gap-2">
-                  <span className="text-[11px] tabular text-[var(--c-tinta-media)]">{plataCorta(e.margen)}</span>
-                  <div className={`w-full rounded-t-md min-h-[3px]
-                    ${Number(e.margen) >= 0 ? "bg-[var(--c-verde)]" : "bg-[var(--c-rojo)]"}`}
-                    style={{ height: `${(Math.abs(Number(e.margen)) / maxEvo) * 100}%` }} />
-                  <span className="text-[10.5px] text-[var(--c-tinta-tenue)] whitespace-nowrap">{nombreMes(e.periodo)}</span>
-                  <span className="text-[10.5px] text-[var(--c-tinta-apagada)]">{e.unidades}u</span>
-                </div>
-              ))}
-            </div>
-          )}
-        </Panel>
+        </div>
       )}
     </>
   );

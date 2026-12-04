@@ -108,7 +108,7 @@ export default async function Deudas() {
     sql`SELECT *, (monto - pagado) AS saldo,
                (vencimiento < current_date AND estado <> 'pagado') AS vencida
         FROM deudas ORDER BY estado = 'pagado', vencimiento NULLS LAST, id`,
-    sql`SELECT id, nombre FROM caja_cuentas WHERE activa AND moneda = 'ARS' ORDER BY posicion, id`,
+    sql`SELECT id, nombre FROM caja_cuentas WHERE activa AND moneda = 'ARS' ORDER BY principal DESC, posicion, id`,
     sql`SELECT nombre FROM proveedores ORDER BY nombre`,
   ]);
   const pend = filas.filter((f: any) => f.estado !== "pagado");

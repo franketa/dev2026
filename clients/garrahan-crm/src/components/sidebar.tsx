@@ -31,15 +31,12 @@ const MENU: Grupo[] = [
   {
     titulo: "Finanzas",
     items: [
+      { href: "/reportes", label: "Números", icono: BarChart3, permiso: "reportes" },
       { href: "/caja", label: "Caja", icono: Wallet, permiso: "caja" },
       { href: "/cobranzas", label: "Cobranzas", icono: HandCoins, permiso: "cobranzas" },
       { href: "/deudas", label: "Deudas a pagar", icono: CreditCard, permiso: "deudas" },
       { href: "/inversores", label: "Inversores", icono: TrendingUp, permiso: "inversores" },
     ],
-  },
-  {
-    titulo: "Reportes",
-    items: [{ href: "/reportes", label: "Reportes", icono: BarChart3, permiso: "reportes" }],
   },
   {
     titulo: "Administración",

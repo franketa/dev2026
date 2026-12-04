@@ -59,7 +59,7 @@ export default async function Vehiculo({ params, searchParams }: { params: Promi
         FROM ordenes_taller o WHERE o.vehiculo_id = ${id} ORDER BY o.id DESC`,
     sql`SELECT id FROM vehiculo_fotos WHERE vehiculo_id = ${id} ORDER BY posicion, id`,
     // El costo de la unidad va en pesos: solo se paga desde cuentas en pesos.
-    sql`SELECT id, nombre FROM caja_cuentas WHERE activa AND moneda = 'ARS' ORDER BY posicion, id`,
+    sql`SELECT id, nombre FROM caja_cuentas WHERE activa AND moneda = 'ARS' ORDER BY principal DESC, posicion, id`,
   ]);
   const enLaWeb = v.publicado && v.estado === "disponible";
 

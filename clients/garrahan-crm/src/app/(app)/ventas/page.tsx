@@ -31,7 +31,7 @@ export default async function Ventas({ searchParams }: { searchParams: Promise<a
         LEFT JOIN usuarios us ON us.id = v.vendedor_id
         LEFT JOIN inversores i ON i.id = v.inversor_id
         ${where}
-        ORDER BY v.fecha DESC, v.id DESC LIMIT 200`,
+        ORDER BY v.fecha DESC, v.nro_boleto DESC NULLS LAST, v.id DESC LIMIT 200`,
     sql`SELECT
           count(*) FILTER (WHERE estado = 'completada')::int AS completadas,
           count(*) FILTER (WHERE estado IN ('reserva','en_proceso'))::int AS abiertas,
@@ -68,7 +68,7 @@ export default async function Ventas({ searchParams }: { searchParams: Promise<a
       <Tabla>
         <thead>
           <tr>
-            <TH>#</TH><TH>Vehículo</TH><TH>Cliente</TH><TH>Vendedor</TH>
+            <TH>N°</TH><TH>Vehículo</TH><TH>Cliente</TH><TH>Vendedor</TH>
             <TH>Estado</TH><TH alinear="right">Precio</TH>
             {costos && <TH alinear="right">Margen</TH>}
             <TH>Forma de pago</TH><TH>Trámite</TH><TH>Fecha</TH><TH></TH>
@@ -84,7 +84,7 @@ export default async function Ventas({ searchParams }: { searchParams: Promise<a
               .map((m: string) => MEDIOS_PAGO[m] || m).join(" + ");
             return (
               <tr key={v.id} className="hover:bg-[var(--c-hover)]">
-                <TD><Link href={`/ventas/${v.id}`} className="text-[var(--c-enlace)] hover:underline">#{v.id}</Link></TD>
+                <TD><Link href={`/ventas/${v.id}`} className="text-[var(--c-enlace)] hover:underline">{v.nro_boleto ?? v.id}</Link></TD>
                 <TD>
                   <Link href={`/vehiculos/${v.vehiculo_id}`} className="hover:text-[var(--c-primario)]">
                     <div className="font-medium">{v.marca} {v.modelo} {v.anio}</div>

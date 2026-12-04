@@ -1,4 +1,4 @@
-import { CATEGORIAS, TIPOS_COSTO } from "@/lib/constantes";
+import { CATEGORIAS, TIPOS_COSTO, CATEGORIAS_INVERSOR, CATEGORIA_APORTE_INVERSOR } from "@/lib/constantes";
 import { registrarCosto, repartir } from "@/lib/costos";
 
 /** Lo que se carga a mano en Caja, ya validado. */
@@ -18,6 +18,8 @@ export type DatosMovimiento = {
   /** Con Prep. de unidades: los autos a los que se suma, en partes iguales. */
   vehiculos: number[];
   tipoCosto: string;
+  /** Con Aporte de inversor o Pago a inversor: de quién es la plata. */
+  inversor: number | null;
 };
 
 /**
@@ -53,6 +55,9 @@ export function leerMovimiento(fd: FormData): DatosMovimiento | string {
   }
   const tipoCosto = String(fd.get("tipo_costo") || "");
 
+  const inversor = CATEGORIAS_INVERSOR.includes(categoria) ? Number(fd.get("inversor") || 0) : 0;
+  if (CATEGORIAS_INVERSOR.includes(categoria) && !inversor) return "Elegí el inversor: queda anotado en su cuenta.";
+
   const moneda = fd.get("moneda") === "USD" ? "USD" : "ARS";
   const cotizacion = moneda === "USD" ? Number(fd.get("cotizacion") || 0) : 1;
   if (!(cotizacion > 0)) return "Falta la cotización del dólar.";
@@ -64,6 +69,7 @@ export function leerMovimiento(fd: FormData): DatosMovimiento | string {
     monto, moneda, cotizacion, equivalente: moneda === "USD" ? monto * cotizacion : monto,
     forma_pago: String(fd.get("forma_pago") || "").trim(),
     vehiculos, tipoCosto: TIPOS_COSTO.includes(tipoCosto) ? tipoCosto : "Otro",
+    inversor: inversor || null,
   };
 }
 
@@ -74,13 +80,15 @@ export function leerMovimiento(fd: FormData): DatosMovimiento | string {
  */
 export async function guardarMovimiento(tx: any, d: DatosMovimiento, usuario: number) {
   if (d.vehiculos.length === 0) {
-    await tx`
+    const [mov] = await tx`
       INSERT INTO caja_movimientos
         (fecha, tipo, cuenta_id, cuenta_destino_id, categoria, descripcion, contraparte,
-         monto, moneda, cotizacion, equivalente_ars, forma_pago, usuario_id)
+         monto, moneda, cotizacion, equivalente_ars, forma_pago, usuario_id, inversor_id)
       VALUES (${d.fecha}, ${d.tipo}, ${d.cuenta}, ${d.destino}, ${d.categoria}, ${d.descripcion},
               ${d.contraparte}, ${d.monto}, ${d.moneda}, ${d.cotizacion}, ${d.equivalente},
-              ${d.forma_pago}, ${usuario})`;
+              ${d.forma_pago}, ${usuario}, ${d.inversor})
+      RETURNING id`;
+    await anotarEnInversor(tx, Number(mov.id), d);
     return;
   }
   const n = d.vehiculos.length;
@@ -96,4 +104,20 @@ export async function guardarMovimiento(tx: any, d: DatosMovimiento, usuario: nu
       contraparte: d.contraparte, forma_pago: d.forma_pago,
     }, usuario);
   }
+}
+
+/**
+ * Deja la cuenta del inversor de acuerdo con un movimiento de caja: lo que
+ * puso es un aporte y lo que se le pagó es un retiro. Se llama al cargar y al
+ * corregir el movimiento, así la caja y la cuenta del inversor no se separan.
+ * Al borrar el movimiento de caja, su anotación se va sola (ON DELETE CASCADE).
+ */
+export async function anotarEnInversor(tx: any, movimientoId: number, d: DatosMovimiento) {
+  await tx`DELETE FROM inversor_movimientos WHERE caja_movimiento_id = ${movimientoId}`;
+  if (!d.inversor || !d.categoria || !CATEGORIAS_INVERSOR.includes(d.categoria)) return;
+  await tx`
+    INSERT INTO inversor_movimientos
+      (inversor_id, tipo, monto, moneda, cotizacion, descripcion, fecha, caja_movimiento_id)
+    VALUES (${d.inversor}, ${d.categoria === CATEGORIA_APORTE_INVERSOR ? "aporte" : "retiro"},
+            ${d.monto}, ${d.moneda}, ${d.cotizacion}, ${d.descripcion}, ${d.fecha}, ${movimientoId})`;
 }

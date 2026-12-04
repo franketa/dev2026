@@ -2,7 +2,7 @@ import { sql } from "./db";
 import { puede, type Usuario } from "./auth";
 import { ESTADOS_VENTA, MEDIOS_PAGO } from "./constantes";
 import { avisar, enlace, plataAviso, t } from "./telegram";
-import { ventaActiva, sincronizarAuto, tomarNroBoleto } from "./ventas";
+import { ventaActiva, sincronizarAuto, tomarNroBoleto, nroVenta } from "./ventas";
 import { guardarCliente } from "./clientes";
 import { SIN_PERMISO } from "./aviso";
 import { fallo, type Res } from "./resultado";
@@ -36,7 +36,7 @@ function plataSimple(n: number) {
   return "$ " + Number(n || 0).toLocaleString("es-AR", { maximumFractionDigits: 0 });
 }
 
-export async function crearVenta(usr: Usuario, fd: FormData): Promise<Res<{ id: number; mensaje: string }>> {
+export async function crearVenta(usr: Usuario, fd: FormData): Promise<Res<{ id: number; nro: number; mensaje: string }>> {
   if (!puede(usr, "ventas.crear")) return fallo(SIN_PERMISO);
   const txt = (k: string) => {
     const v = String(fd.get(k) ?? "").trim();
@@ -55,7 +55,7 @@ export async function crearVenta(usr: Usuario, fd: FormData): Promise<Res<{ id: 
   // existe se completa o se corrige desde su ficha.
   const otra = await ventaActiva(vehiculoId);
   if (otra) {
-    return fallo(`Esta unidad ya tiene la venta #${otra.id} (${ESTADOS_VENTA[otra.estado]?.label || otra.estado}). ` +
+    return fallo(`Esta unidad ya tiene la venta N° ${nroVenta(otra)} (${ESTADOS_VENTA[otra.estado]?.label || otra.estado}). ` +
       "Completala o corregila desde ahí.");
   }
 
@@ -71,6 +71,8 @@ export async function crearVenta(usr: Usuario, fd: FormData): Promise<Res<{ id: 
   const clienteId = await guardarCliente(sql, fd);
 
   const [veh] = await sql`SELECT inversor_id, sucursal_id, marca, modelo FROM vehiculos WHERE id = ${vehiculoId}`;
+  // El número de la venta es el de su boleto: así se la nombra en todos lados.
+  const nro = await tomarNroBoleto();
 
   const [venta] = await sql`
     INSERT INTO ventas (vehiculo_id, cliente_id, vendedor_id, inversor_id, sucursal_id, lead_id,
@@ -82,7 +84,7 @@ export async function crearVenta(usr: Usuario, fd: FormData): Promise<Res<{ id: 
             ${num("comision") ?? 0},
             ${String(fd.get("facturado") || "pendiente")},
             ${String(fd.get("estado_tramite") || "iniciado")}, ${txt("observaciones")},
-            ${await tomarNroBoleto()})
+            ${nro})
     RETURNING id`;
 
   /* ------------------------------------------------------------- pagos
@@ -147,7 +149,7 @@ export async function crearVenta(usr: Usuario, fd: FormData): Promise<Res<{ id: 
               ${txt("permuta_modelo") ?? "—"}, ${num("permuta_anio")}, ${num("permuta_km") ?? 0},
               'permuta', ${fechaVenta}, ${num("sucursal_id") ?? veh?.sucursal_id ?? null},
               ${permutaValor}, 0, 'en_revision',
-              ${"Recibido en permuta por la venta #" + venta.id})
+              ${"Recibido en permuta por la venta N° " + nro})
       RETURNING id`;
     await sql`INSERT INTO vehiculo_ficha (vehiculo_id) VALUES (${nuevo.id})
               ON CONFLICT (vehiculo_id) DO NOTHING`;
@@ -189,7 +191,7 @@ export async function crearVenta(usr: Usuario, fd: FormData): Promise<Res<{ id: 
     await sql`
       INSERT INTO cobranzas (venta_id, cliente_id, concepto, monto, moneda, cotizacion,
                              vencimiento, estado)
-      VALUES (${venta.id}, ${clienteId}, ${"Saldo venta #" + venta.id},
+      VALUES (${venta.id}, ${clienteId}, ${"Saldo venta N° " + nro},
               ${montoSaldo}, ${monedaSaldo}, ${cotSaldo},
               ${txt("vencimiento_saldo") ?? fechaVenta}, 'pendiente')`;
   }
@@ -205,7 +207,7 @@ export async function crearVenta(usr: Usuario, fd: FormData): Promise<Res<{ id: 
                                cliente_id = COALESCE(cliente_id, ${clienteId})
               WHERE id = ${leadId}`;
     await sql`INSERT INTO lead_interacciones (lead_id, tipo, detalle, usuario_id)
-              VALUES (${leadId}, 'cambio_estado', ${"Se generó la venta #" + venta.id}, ${usr.id})`;
+              VALUES (${leadId}, 'cambio_estado', ${"Se generó la venta N° " + nro}, ${usr.id})`;
   }
 
   // Una venta que se carga ya cerrada abre la postventa igual que si se
@@ -221,12 +223,12 @@ export async function crearVenta(usr: Usuario, fd: FormData): Promise<Res<{ id: 
 
   const unidad = `${veh?.marca || ""} ${veh?.modelo || ""}`.trim();
   if (estado === "completada") {
-    await avisar(`✅ <b>Venta cerrada</b> · ${enlace("/ventas/" + venta.id, "#" + venta.id)}\n` +
+    await avisar(`✅ <b>Venta cerrada</b> · ${enlace("/ventas/" + venta.id, "N° " + nro)}\n` +
       `${t(unidad)} por ${plataAviso(total)}\n` +
       `La unidad sale del stock y de la web. Vendió ${t(usr.nombre)}.`);
   } else if (esReserva && cobrado > 0) {
     const [vt] = await sql`SELECT sena_vence FROM ventas WHERE id = ${venta.id}`;
-    await avisar(`💰 <b>Seña registrada</b> · ${enlace("/ventas/" + venta.id, "#" + venta.id)}\n` +
+    await avisar(`💰 <b>Seña registrada</b> · ${enlace("/ventas/" + venta.id, "N° " + nro)}\n` +
       `${t(unidad)} · ${plataAviso(cobrado)}\n` +
       `Vence el ${fechaCorta(vt?.sena_vence)}. Cargó ${t(usr.nombre)}.`);
   }
@@ -234,6 +236,7 @@ export async function crearVenta(usr: Usuario, fd: FormData): Promise<Res<{ id: 
   return {
     ok: true,
     id: Number(venta.id),
+    nro,
     mensaje: estado === "completada" ? "Venta cerrada. La unidad salió del stock y de la web."
       : esReserva ? "Reserva cargada. La unidad quedó señada y salió de la web." : "Operación cargada",
   };
@@ -245,10 +248,11 @@ export async function registrarPago(
 ): Promise<Res<{ pagoId: number; esSena: boolean }>> {
   if (!puede(usr, "ventas")) return fallo(SIN_PERMISO);
   const id = ventaId;
-  const [v] = await sql`SELECT vt.estado, vt.vehiculo_id, x.marca, x.modelo
+  const [v] = await sql`SELECT vt.estado, vt.vehiculo_id, vt.nro_boleto, x.marca, x.modelo
                         FROM ventas vt JOIN vehiculos x ON x.id = vt.vehiculo_id WHERE vt.id = ${id}`;
   if (!v) return fallo("Esa venta no existe.");
   if (v.estado === "cancelada") return fallo("Esa operación está cancelada: no se le pueden cargar cobros.");
+  const nro = v.nro_boleto ?? id;
 
   const monto = Number(fd.get("monto") || 0);
   if (!monto) return fallo("Falta el monto.");
@@ -276,7 +280,7 @@ export async function registrarPago(
       INSERT INTO caja_movimientos (cuenta_id, tipo, categoria, descripcion, monto, moneda,
                                     cotizacion, equivalente_ars, fecha, vehiculo_id, venta_id,
                                     venta_pago_id, usuario_id)
-      VALUES (${cuenta}, 'ingreso', 'venta_usado', ${"Cobro venta #" + id}, ${monto},
+      VALUES (${cuenta}, 'ingreso', 'venta_usado', ${"Cobro venta N° " + nro}, ${monto},
               ${moneda}, ${cot}, ${monto * cot}, ${f}, ${v.vehiculo_id}, ${id}, ${pago.id}, ${usr.id})`;
   }
 
@@ -302,7 +306,7 @@ export async function registrarPago(
               WHERE id = ${ab.id}`;
   }
   await avisar(`💵 <b>${esSena ? "Seña registrada" : "Cobro registrado"}</b> · ` +
-    `${enlace("/ventas/" + id, "venta #" + id)}\n` +
+    `${enlace("/ventas/" + id, "venta N° " + nro)}\n` +
     `${t(v.marca)} ${t(v.modelo)} · ${plataAviso(monto, moneda)} en ${t(MEDIOS_PAGO[medio] || medio)}. ` +
     `Cargó ${t(usr.nombre)}.`);
   return { ok: true, pagoId: Number(pago.id), esSena };
@@ -323,14 +327,15 @@ export async function cambiarEstadoVenta(usr: Usuario, ventaId: number, nuevo: s
   if (!puede(usr, "ventas")) return fallo(SIN_PERMISO);
   const id = ventaId;
   if (!ESTADOS_VENTA[nuevo]) return fallo("Ese estado no existe.");
-  const [v] = await sql`SELECT vt.estado, vt.vehiculo_id, vt.precio, vt.descuento, x.marca, x.modelo
+  const [v] = await sql`SELECT vt.estado, vt.vehiculo_id, vt.nro_boleto, vt.precio, vt.descuento, x.marca, x.modelo
                         FROM ventas vt JOIN vehiculos x ON x.id = vt.vehiculo_id WHERE vt.id = ${id}`;
   if (!v) return fallo("Esa venta no existe.");
   const total = Number(v.precio) - Number(v.descuento);
+  const nro = v.nro_boleto ?? id;
 
   const otra = await ventaActiva(v.vehiculo_id, id);
   if (nuevo !== "cancelada" && otra) {
-    return fallo(`La unidad ya tiene la venta #${otra.id}: no puede haber dos ventas vivas del mismo auto.`);
+    return fallo(`La unidad ya tiene la venta N° ${nroVenta(otra)}: no puede haber dos ventas vivas del mismo auto.`);
   }
   await sql`UPDATE ventas SET estado = ${nuevo} WHERE id = ${id}`;
 
@@ -345,11 +350,11 @@ export async function cambiarEstadoVenta(usr: Usuario, ventaId: number, nuevo: s
               WHERE NOT EXISTS (SELECT 1 FROM postventa WHERE venta_id = ${id})`;
   }
   if (nuevo !== v.estado && nuevo === "completada") {
-    await avisar(`✅ <b>Venta cerrada</b> · ${enlace("/ventas/" + id, "#" + id)}\n` +
+    await avisar(`✅ <b>Venta cerrada</b> · ${enlace("/ventas/" + id, "N° " + nro)}\n` +
       `${t(v.marca)} ${t(v.modelo)} por ${plataAviso(total)}\n` +
       `La unidad sale del stock y de la web. Cerró ${t(usr.nombre)}.`);
   } else if (nuevo !== v.estado && nuevo === "cancelada" && estadoAuto === "disponible") {
-    await avisar(`↩️ <b>Operación cancelada</b> · ${enlace("/ventas/" + id, "#" + id)}\n` +
+    await avisar(`↩️ <b>Operación cancelada</b> · ${enlace("/ventas/" + id, "N° " + nro)}\n` +
       `${t(v.marca)} ${t(v.modelo)} vuelve a estar disponible (y a la web).`);
   }
   await sql`INSERT INTO auditoria (usuario_id, entidad, entidad_id, accion, detalle)
@@ -358,7 +363,7 @@ export async function cambiarEstadoVenta(usr: Usuario, ventaId: number, nuevo: s
     ok: true,
     mensaje: nuevo === "completada" ? "Venta cerrada. La unidad salió del stock y de la web."
       : nuevo === "cancelada" ? (estadoAuto === "disponible" ? "Operación cancelada. La unidad volvió al stock y a la web."
-        : `Operación cancelada. La unidad sigue en la venta #${otra?.id}.`)
+        : `Operación cancelada. La unidad sigue en la venta N° ${otra ? nroVenta(otra) : "—"}.`)
       : `Operación: ${ESTADOS_VENTA[nuevo].label}`,
   };
 }
