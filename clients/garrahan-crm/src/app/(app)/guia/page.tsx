@@ -37,6 +37,7 @@ const SECCIONES: Seccion[] = [
       "Al entrar a una unidad, las pestañas separan General, Costos, Ficha técnica, Movimientos y Documentación.",
       "En la pestaña Costos está el botón «Agregar costo»: chapa, mecánica, gestoría, lo que sea.",
       "El semáforo de días en stock es automático: verde, +30, +60 y +90.",
+      "Si le comprás el auto a un particular, cargá sus datos en «Titular registral» y el valor de compra: arriba de la unidad aparece «Boleto de compra», con él como vendedor y la agencia como compradora.",
     ],
     ojo: "El costo se carga desde el auto, no desde la caja. Cada costo que cargues recalcula el margen en el momento.",
   },

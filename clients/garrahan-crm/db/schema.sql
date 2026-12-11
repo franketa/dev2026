@@ -664,6 +664,14 @@ ALTER TABLE inversor_movimientos ADD COLUMN IF NOT EXISTS caja_movimiento_id int
 -- Esa parte no es ganancia de la agencia.
 ALTER TABLE inversores ADD COLUMN IF NOT EXISTS participacion numeric(5,2) NOT NULL DEFAULT 0;
 
+-- ------------------------------------------------------- boleto de compra
+-- Cuando la agencia le compra el auto a un particular, el titular es el
+-- vendedor del boleto: hacen falta su domicilio y su teléfono, que el mandato
+-- de consignación también imprime.
+ALTER TABLE vehiculos ADD COLUMN IF NOT EXISTS titular_direccion text;
+ALTER TABLE vehiculos ADD COLUMN IF NOT EXISTS titular_localidad text;
+ALTER TABLE vehiculos ADD COLUMN IF NOT EXISTS titular_telefono text;
+
 -- ============================================================================
 -- Vista: costo real y margen por unidad. Una sola fuente de verdad.
 -- La compra NO es un gasto del mes: es el valor de toma de la unidad.

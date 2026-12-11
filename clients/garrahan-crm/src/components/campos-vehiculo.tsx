@@ -93,13 +93,23 @@ export default function CamposVehiculo({
       {/* ------------------------------------------------------------ titular */}
       <Panel>
         <PanelTitulo titulo="Titular registral"
-          detalle="Quién figura en el título. Sale impreso en el boleto." />
+          detalle="Quién figura en el título. Si le comprás el auto, es el vendedor del boleto de compra; si lo deja en consignación, el que firma el mandato." />
         <div className="grid sm:grid-cols-2 gap-4">
           <Campo label="Titular">
             <input name="titular" className="campo" placeholder="Apellido y nombre" defaultValue={x.titular ?? ""} />
           </Campo>
           <Campo label="DNI / CUIT del titular">
             <input name="dni_titular" className="campo" defaultValue={x.dni_titular ?? ""} />
+          </Campo>
+          <Campo label="Domicilio">
+            <input name="titular_direccion" className="campo" placeholder="Calle y número"
+              defaultValue={x.titular_direccion ?? ""} />
+          </Campo>
+          <Campo label="Localidad">
+            <input name="titular_localidad" className="campo" defaultValue={x.titular_localidad ?? ""} />
+          </Campo>
+          <Campo label="Teléfono">
+            <input name="titular_telefono" type="tel" className="campo" defaultValue={x.titular_telefono ?? ""} />
           </Campo>
         </div>
       </Panel>

@@ -127,10 +127,12 @@ export default async function Mandato({ params }: { params: Promise<any> }) {
             <L t="Nombre">{v.titular}</L>
             <L t="DNI / CUIT">{v.dni_titular}</L>
             <L t="Domicilio">
-              <span className="inline-block min-w-[160px] border-b border-dotted border-gray-400">&nbsp;</span>
+              {[v.titular_direccion, v.titular_localidad].filter(Boolean).join(", ") ||
+                <span className="inline-block min-w-[160px] border-b border-dotted border-gray-400">&nbsp;</span>}
             </L>
             <L t="Teléfono">
-              <span className="inline-block min-w-[160px] border-b border-dotted border-gray-400">&nbsp;</span>
+              {v.titular_telefono ||
+                <span className="inline-block min-w-[160px] border-b border-dotted border-gray-400">&nbsp;</span>}
             </L>
           </div>
           <div>

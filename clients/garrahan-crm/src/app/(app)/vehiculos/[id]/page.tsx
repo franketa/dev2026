@@ -224,6 +224,16 @@ export default async function Vehiculo({ params, searchParams }: { params: Promi
                 <FileText size={15} /> Mandato
               </a>
             )}
+            {/* El papel de cuando la agencia le compra el auto al titular. Lleva el
+                precio de compra, así que lo ve quien ve costos. */}
+            {v.tipo_adquisicion === "compra_directa" && verCostos && (
+              <a href={`/documentos/boleto-compra/${id}`} target="_blank" rel="noopener noreferrer"
+                className="inline-flex items-center justify-center gap-2 rounded-lg px-3.5 py-2
+                  text-[13px] font-semibold bg-[var(--c-activo)] hover:bg-[var(--c-activo-alto)] text-[var(--c-tinta-clara)]
+                  border border-[var(--c-borde)] transition-colors">
+                <FileText size={15} /> Boleto de compra
+              </a>
+            )}
             {venta ? (
               <Boton href={`/ventas/${venta.id}#cobrar`}><HandCoins size={15} /> Cobrar / ver la venta</Boton>
             ) : !["vendido", "baja"].includes(v.estado) && (
@@ -312,6 +322,10 @@ export default async function Vehiculo({ params, searchParams }: { params: Promi
               <Dato label="Tipo de adquisición">{TIPO_ADQUISICION[v.tipo_adquisicion] || "—"}</Dato>
               <Dato label="Titular">{v.titular || "—"}</Dato>
               <Dato label="DNI / CUIT titular">{v.dni_titular || "—"}</Dato>
+              {(v.titular_direccion || v.titular_localidad) && (
+                <Dato label="Domicilio titular">{[v.titular_direccion, v.titular_localidad].filter(Boolean).join(", ")}</Dato>
+              )}
+              {v.titular_telefono && <Dato label="Teléfono titular">{v.titular_telefono}</Dato>}
               <Dato label="Fecha de ingreso">{fecha(v.fecha_ingreso)}</Dato>
               <Dato label="Días en playón">
                 {a ? <Chip tono={a.tono}>{v.dias_stock} días · {a.label}</Chip> : `${v.dias_stock} días`}

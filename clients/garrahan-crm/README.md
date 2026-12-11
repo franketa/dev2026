@@ -90,6 +90,13 @@ impresión. La razón social y el CUIT salen de Configuración, se cargan una ve
 
 Incluye el importe en letras, que un boleto sin eso no sirve.
 
+Cuando la agencia es la que compra (le compra el auto a un particular), el papel es el
+**boleto de compra**, en `/documentos/boleto-compra/[id]` sobre la unidad y no sobre una
+venta: el titular cargado en la unidad es el vendedor y la agencia la compradora. Sale el
+botón en las unidades de compra directa, para quien ve costos. El precio es el valor de
+compra y los pagos son los egresos de Caja de esa unidad con categoría `compra_unidad`;
+si no hay ninguno, la forma de pago sale con un renglón en blanco.
+
 ## La web
 
 `garrahanautomotores.com.ar` lee el stock de acá (`/api/publico/vehiculos`, sin costos
